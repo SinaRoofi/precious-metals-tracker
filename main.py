@@ -24,7 +24,7 @@ from utils.data_fetcher import fetch_light_chart, fetch_market_data, fetch_dolla
 from utils.data_processor import process_market_data, weighted_mean
 from utils.telegram_sender import send_to_telegram, flush_rich_report
 from utils.holidays import is_iranian_holiday, is_funds_trading_day
-from utils.sheets_storage import save_to_sheets, read_from_sheets, clear_old_data, SheetsReadError
+from utils.sheets_storage import save_to_sheets, read_from_sheets, clear_old_data, summarize_days, SheetsReadError
 from utils.log_safety import redact
 from utils.alerts import check_and_send_alerts
 from utils import error_notifier
@@ -129,6 +129,17 @@ def _is_first_run_today(rows, today_str):
     """rows = ردیف‌های شیت «قبل از ذخیره‌ی این ران». اگه آخرین ردیف مال امروز نباشه، این اولین ران روزه."""
     try:
         return not rows or not str(rows[-1][0]).startswith(today_str)
+    except (IndexError, TypeError):
+        return False
+
+
+DAILY_MAINTENANCE_RUNS = 3  # خلاصه‌ی روزانه/پاک‌سازی تو این تعداد ران اول روز تلاش می‌شه (اگه اولی شکست خورد، بعدی‌ها دوباره)
+
+
+def _needs_daily_maintenance(rows, today_str):
+    """True تو ۳ ران اول هر روز: اگه از ۳ ردیف آخرِ «قبل از این ران» کمتر از ۳تاش مال امروز باشه (یعنی این ران، ران ۱ تا ۳ امروزه)."""
+    try:
+        return sum(1 for r in rows[-DAILY_MAINTENANCE_RUNS:] if str(r[0]).startswith(today_str)) < DAILY_MAINTENANCE_RUNS
     except (IndexError, TypeError):
         return False
 
@@ -450,13 +461,20 @@ async def main():
                 if not ok:
                     failed.append(commodity)
 
-        # پاک‌سازی ردیف‌های قدیمی‌تر از KEEP_DAYS: روزی یک‌بار (اولین ران روز)، نه هر دقیقه.
-        # قبلاً clear_old_data هیچ‌جا صدا زده نمی‌شد و شیت بی‌نهایت بزرگ می‌شد (هر ران کل شیت رو می‌خونه).
-        # clear_old_data خودش تو FORCE_RUN کاری نمی‌کنه و خطاهاش رو لاگ می‌کنه (ران رو خراب نمی‌کنه).
+        # نگه‌داری روزانه (فقط تو ۳ ران اول روز، نه هر دقیقه):
+        #   ۱) خلاصه‌ی روزهای کامل‌شده → تب دائمی «<کالا>_Daily» (idempotent؛ روزی که قبلاً نوشته شده تکرار نمی‌شه)
+        #   ۲) فقط اگه خلاصه‌سازی موفق بود: پاک‌سازی ردیف‌های قدیمی‌تر از KEEP_DAYS (وگرنه داده‌ی اون روزها گم می‌شد).
+        # اگه خلاصه‌سازی شکست بخوره، ران بعدی (تا ۳ ران اول) دوباره تلاش می‌کنه و پاک‌سازی عقب می‌افته.
         if not force_run:
             for commodity, rows_before in yesterday_rows.items():
-                if _is_first_run_today(rows_before, today_str):
-                    logger.info(f"🧹 [{commodity}] اولین ران امروز — پاک‌سازی داده‌های قدیمی‌تر از KEEP_DAYS")
+                if not _needs_daily_maintenance(rows_before, today_str):
+                    continue
+                ok, appended = await asyncio.to_thread(summarize_days, commodity)
+                if not ok:
+                    logger.error(f"❌ [{commodity}] خلاصه‌ی روزانه ناموفق — پاک‌سازی امروز انجام نشد تا داده از دست نره")
+                    continue
+                if _is_first_run_today(rows_before, today_str) or appended:
+                    logger.info(f"🧹 [{commodity}] پاک‌سازی داده‌های قدیمی‌تر از KEEP_DAYS")
                     await asyncio.to_thread(clear_old_data, commodity)
 
         # تنها پیام گزارش کانال: یک پیام Rich برای طلا + نقره (هر کالا تو حلقه‌ی بالا stage شده).
