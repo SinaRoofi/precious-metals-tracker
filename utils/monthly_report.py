@@ -24,11 +24,10 @@ from config import (
     FONT_REGULAR_PATH,
     MONTHLY_CHART_HEIGHT,
     MONTHLY_CHART_WIDTH,
-    STANDARD_HEADER,
     TIMEZONE,
 )
 from utils.chart_creator import set_y_range, set_y_range_for_series
-from utils.sheets_storage import read_from_sheets
+from utils.sheets_storage import load_daily_closes
 
 logger = logging.getLogger(__name__)
 
@@ -151,26 +150,15 @@ def _current_trading_month_range(now=None):
 
 def _load_daily_history(commodity):
     """
-    کل تاریخچه‌ی موجود در Sheets را می‌خواند و به یک ردیف در روز (آخرین snapshot) تقلیل می‌دهد،
+    تاریخچه‌ی روزانه (یک ردیف/روز: آخرین مقدار) را از تب «خلاصه‌ی روزانه» می‌خواند،
     سپس میانگین‌های متحرک ۵ و ۲۲ روزه‌ی ارزش معاملات را روی کل تاریخچه محاسبه می‌کند —
     این کار لازم است چون در ابتدای ماه باید میانگین با داده‌ی روزهای ماه قبل هم حساب شود.
     """
-    rows = read_from_sheets(commodity)
-    if not rows:
-        logger.warning(f"⚠️ [{commodity}] داده‌ای از Sheets دریافت نشد")
+    # یک ردیف (آخرین مقدار) برای هر روز، از تب دائمی «<کالا>_Daily» + امروز از تب اصلی؛ بدون سقف KEEP_DAYS.
+    # اگه تب خالی/ناخونا بود، خودکار به خواندن کل تب اصلی برمی‌گرده (utils/sheets_storage.load_daily_closes).
+    daily = load_daily_closes(commodity)
+    if daily is None:
         return None
-
-    df = pd.DataFrame(rows, columns=STANDARD_HEADER)
-    df["timestamp"] = pd.to_datetime(df["timestamp"])
-    numeric_cols = df.columns[1:]
-    df[numeric_cols] = df[numeric_cols].apply(pd.to_numeric, errors="coerce")
-
-    df["date"] = df["timestamp"].dt.date
-    # .last() روی هر گروهِ‌روز یعنی «آخرین ردیف اون روز» برای همه‌ی ستون‌ها اعمال می‌شه —
-    # یعنی pol_hagigi، sarane_kharid_weighted، sarane_forosh_weighted و بقیه، همگی
-    # «آخرین مقدار همون روز» می‌شن، نه جمع/میانگین چند اجرای داخل‌روزی.
-    daily = df.sort_values("timestamp").groupby("date", as_index=False).last()
-    daily = daily.sort_values("date").reset_index(drop=True)
 
     # روزی که ارزش معاملات صندوق‌ها «صفر» بوده (مثلاً تعطیلی اضطراری/ثبت‌نشده تو لیست که ربات اجرا شده و فقط
     # صفر ذخیره کرده) روز معاملاتی نیست: ستون‌های صندوق خالی (NaN) می‌شن تا مثل پنج‌شنبه از نمودار و
