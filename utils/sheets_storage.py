@@ -7,7 +7,9 @@ import logging
 import math
 import threading
 from datetime import datetime, timedelta
+import pandas as pd
 import pytz
+from persiantools.jdatetime import JalaliDate
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 
@@ -408,3 +410,239 @@ def clear_old_data(commodity, keep_days=None):
 
     except Exception as e:
         logger.error(f"❌ [{commodity}] خطا در پاک‌سازی: {e}", exc_info=True)
+
+
+# ════════════════════════════════════════════════════════════════
+# 📅 خلاصه‌ی روزانه‌ی دائمی (تب «Gold_Daily» / «Silver_Daily») — فقط قیمت/مقدار «بسته» (close) هر روز
+# ════════════════════════════════════════════════════════════════
+# تب اصلی هر دقیقه ردیف می‌گیره و clear_old_data ردیف‌های قدیمی‌تر از KEEP_DAYS رو پاک می‌کنه؛ پس تاریخچه‌ی
+# بلندمدت از بین می‌رفت. اینجا برای هر روز «کامل‌شده» یک ردیف (آخرین مقدار معتبر هر ستون اون روز) تو تب جدا نگه‌داری
+# می‌شه که هیچ‌وقت پاک نمی‌شه (≈۳۶۵ ردیف در سال). اسم ستون‌های مقدار همون STANDARD_HEADER است تا گزارش‌های
+# هفتگی/ماهانه (load_daily_closes) بدون تغییر ستون‌ها ازش بخونن. قبل از هر پاک‌سازی صدا زده می‌شه (main.py).
+
+DAILY_SHEET_SUFFIX = "_Daily"
+
+DAILY_VALUE_COLUMNS = [  # (ستون STANDARD_HEADER، تعداد رقم اعشار)
+    ('global_price_usd', 2), ('dollar_price', 0), ('shams_price', 0),
+    ('fund_weighted_change_percent', 2), ('fund_weighted_bubble_percent', 2), ('shams_bubble_percent', 2),
+    ('sarane_kharid_weighted', 2), ('sarane_forosh_weighted', 2), ('ekhtelaf_sarane_weighted', 2),
+    ('pol_hagigi', 2), ('trade_value', 2),
+]
+DAILY_HEADER = ['date', 'jalali_date', 'last_time'] + [c for c, _ in DAILY_VALUE_COLUMNS]
+DAILY_NUM_COLS = len(DAILY_HEADER)  # 14
+DAILY_LAST_COL_LETTER = "N"         # ستون چهاردهم — اگه DAILY_HEADER عوض شد باید این هم عوض بشه
+# ستون‌های وابسته به بازار صندوق‌ها (روز بدون معامله‌ی صندوق‌ها خالی می‌شن)
+_FUND_DAILY_COLS = [
+    'fund_weighted_change_percent', 'fund_weighted_bubble_percent', 'sarane_kharid_weighted',
+    'sarane_forosh_weighted', 'ekhtelaf_sarane_weighted', 'pol_hagigi', 'trade_value',
+]
+
+# نسخه‌ی قبلی تب (۲۵ ستونی: باز/بالا/پایین/بسته) → مپ ستون‌های «close» به ستون‌های فعلی برای مهاجرت بی‌ضرر
+_OLD_DAILY_CLOSE_MAP = {
+    'global_price_usd': 'global_close', 'dollar_price': 'dollar_close', 'shams_price': 'shams_close',
+    'fund_weighted_change_percent': 'fund_weighted_change_close', 'fund_weighted_bubble_percent': 'fund_bubble_close',
+    'shams_bubble_percent': 'shams_bubble_close', 'sarane_kharid_weighted': 'sarane_kharid_close',
+    'sarane_forosh_weighted': 'sarane_forosh_close', 'ekhtelaf_sarane_weighted': 'ekhtelaf_close',
+    'pol_hagigi': 'pol_hagigi_close', 'trade_value': 'trade_value_close',
+}
+
+
+def _daily_sheet_name(commodity):
+    return _sheet_name(commodity) + DAILY_SHEET_SUFFIX
+
+
+def build_daily_rows(rows, cutoff_str, existing_dates=()):
+    """ردیف‌های تب اصلی (رشته‌ای، ۱۶ ستون STANDARD_HEADER) → ردیف‌های خلاصه‌ی روزانه (DAILY_HEADER) برای روزهایی با
+    تاریخ < cutoff_str که هنوز تو existing_dates نیستن. تابع خالص است (بدون شبکه).
+    مقدار هر ستون = آخرین مقدار معتبر (غیرخالی) همون روز؛ last_time = ساعت آخرین ردیف روز.
+    روزی که ارزش معاملات صفر بوده (تعطیلی ثبت‌نشده) ستون‌های صندوقش خالی می‌شه (صفر ساختگی ذخیره نمی‌شه)."""
+    if not rows:
+        return []
+    padded = [list(r) + [''] * (NUM_COLS - len(r)) for r in rows if r and str(r[0]).strip()]
+    if not padded:
+        return []
+    df = pd.DataFrame([r[:NUM_COLS] for r in padded], columns=STANDARD_HEADER)
+    df['_date'] = df['timestamp'].astype(str).str[:10]
+    for col in STANDARD_HEADER[1:]:
+        df[col] = pd.to_numeric(df[col], errors='coerce')
+
+    existing = set(existing_dates)
+    out = []
+    for date_str, g in df.groupby('_date', sort=True):
+        if date_str >= cutoff_str or date_str in existing:
+            continue
+        try:
+            y, m, d = (int(x) for x in date_str.split('-'))
+            jalali = JalaliDate(datetime(y, m, d).date()).strftime('%Y/%m/%d')
+        except (ValueError, TypeError):
+            continue  # تاریخ نامعتبر
+
+        rec = {'date': date_str, 'jalali_date': jalali, 'last_time': str(g['timestamp'].iloc[-1])[11:19]}
+        for col, nd in DAILY_VALUE_COLUMNS:
+            s_ = g[col].dropna()
+            rec[col] = _clean_number(s_.iloc[-1], nd) if len(s_) else ''
+        tv = rec['trade_value']
+        if tv != '' and tv <= 0:
+            for k in _FUND_DAILY_COLS:
+                rec[k] = ''
+        out.append([rec[h] for h in DAILY_HEADER])
+    return out
+
+
+def _prepare_daily_tab(service, sheet_name):
+    """تب خلاصه رو آماده می‌کنه: ساخت تب/هدر، و مهاجرت بی‌ضرر از نسخه‌ی قبلی ۲۵ستونی. True = آماده است."""
+    _ensure_sheet_tab(service, sheet_name)
+    got = service.spreadsheets().values().get(
+        spreadsheetId=SHEET_ID, range=f"{sheet_name}!A1:Z1",
+    ).execute(num_retries=3)
+    header = (got.get('values') or [[]])[0]
+
+    if header == DAILY_HEADER:
+        return True
+
+    new_header_rng = f"{sheet_name}!A1:{DAILY_LAST_COL_LETTER}1"
+    if not header:
+        service.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID, range=new_header_rng, valueInputOption='RAW', body={'values': [DAILY_HEADER]},
+        ).execute(num_retries=3)
+        logger.info(f"📝 هدر تب {sheet_name} ساخته شد")
+        return True
+
+    if header[:2] == ['date', 'jalali_date'] and 'global_close' in header:
+        # نسخه‌ی قبلی (باز/بالا/پایین/بسته): فقط ستون‌های close رو نگه می‌داریم و بقیه‌ی تب رو دوباره می‌نویسیم
+        data = service.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"{sheet_name}!A2:Z",
+        ).execute(num_retries=3).get('values', [])
+        idx = {name: i for i, name in enumerate(header)}
+
+        def cell(row, name):
+            i = idx.get(name)
+            return row[i] if i is not None and i < len(row) else ''
+
+        migrated = [
+            [cell(r, 'date'), cell(r, 'jalali_date'), cell(r, 'last_time')]
+            + [cell(r, _OLD_DAILY_CLOSE_MAP[c]) for c, _ in DAILY_VALUE_COLUMNS]
+            for r in data if r and str(r[0]).strip()
+        ]
+        service.spreadsheets().values().clear(
+            spreadsheetId=SHEET_ID, range=f"{sheet_name}!A:Z", body={},
+        ).execute(num_retries=3)
+        service.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID, range=f"{sheet_name}!A1:{DAILY_LAST_COL_LETTER}{len(migrated) + 1}",
+            valueInputOption='RAW', body={'values': [DAILY_HEADER] + migrated},
+        ).execute(num_retries=3)
+        logger.warning(f"🔄 تب {sheet_name} از قالب قبلی (۲۵ستونی) به قالب close-only مهاجرت داده شد ({len(migrated)} روز)")
+        return True
+
+    logger.error(f"❌ هدر تب {sheet_name} ناشناخته است ({header[:4]}…) — دست‌نخورده موند؛ خلاصه‌ی روزانه نوشته نشد")
+    return False
+
+
+@_locked
+def summarize_days(commodity):
+    """روزهای کامل‌شده‌ی تب اصلی که هنوز تو تب خلاصه نیستن رو (idempotent) به تب «<کالا>_Daily» اضافه می‌کنه.
+    باید قبل از clear_old_data صدا زده بشه تا داده‌ی ردیف‌های قدیمی گم نشه.
+
+    Returns: (ok, appended) — ok=False یعنی خلاصه‌سازی ناموفق بود (caller نباید پاک‌سازی کنه)؛
+    appended = تعداد روز اضافه‌شده تو این فراخوانی. تو FORCE_RUN چیزی نوشته نمی‌شه."""
+    if is_force_run():
+        logger.warning(f"🧪 [{commodity}] FORCE_RUN: خلاصه‌ی روزانه نوشته نشد")
+        return True, 0
+
+    sheet_name = _daily_sheet_name(commodity)
+    try:
+        service = get_sheets_service()
+        if not _prepare_daily_tab(service, sheet_name):
+            return False, 0
+
+        existing = service.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"{sheet_name}!A2:A",
+        ).execute(num_retries=3).get('values', [])
+        existing_dates = {str(r[0]).strip() for r in existing if r}
+
+        rows = read_from_sheets(commodity, raise_on_error=True)
+        today_str = datetime.now(pytz.timezone(TIMEZONE)).strftime('%Y-%m-%d')
+        new_rows = build_daily_rows(rows, today_str, existing_dates)
+        if not new_rows:
+            logger.info(f"ℹ️ [{commodity}] خلاصه‌ی روزانه‌ی جدیدی برای اضافه‌کردن نیست")
+            return True, 0
+
+        service.spreadsheets().values().append(
+            spreadsheetId=SHEET_ID, range=f"{sheet_name}!A:{DAILY_LAST_COL_LETTER}",
+            valueInputOption='RAW', insertDataOption='INSERT_ROWS', body={'values': new_rows},
+        ).execute(num_retries=2)  # append غیرایدمپوتنته؛ ولی چون existing_dates هر بار خونده می‌شه تکرار نمی‌شه
+        logger.info(f"📅 [{commodity}] {len(new_rows)} روز به {sheet_name} اضافه شد "
+                    f"({new_rows[0][0]} … {new_rows[-1][0]})")
+        return True, len(new_rows)
+
+    except Exception as e:
+        logger.error(f"❌ [{commodity}] خطا در خلاصه‌ی روزانه: {e}", exc_info=True)
+        return False, 0
+
+
+def _daily_rows_to_frame(rows):
+    """ردیف‌های DAILY_HEADER → DataFrame هم‌شکل خروجی قدیمی گزارش‌ها: ستون date (python date)، timestamp (آخرین زمان
+    روز)، و همه‌ی ستون‌های STANDARD_HEADER (ستون‌های ذخیره‌نشده NaN)، مرتب بر اساس تاریخ."""
+    padded = [list(r) + [''] * (DAILY_NUM_COLS - len(r)) for r in rows if r and str(r[0]).strip()]
+    if not padded:
+        return None
+    df = pd.DataFrame([r[:DAILY_NUM_COLS] for r in padded], columns=DAILY_HEADER)
+    df = df.drop_duplicates(subset='date', keep='last')
+    for col in STANDARD_HEADER[1:]:
+        df[col] = pd.to_numeric(df[col], errors='coerce') if col in df.columns else float('nan')
+    df['timestamp'] = pd.to_datetime(df['date'] + ' ' + df['last_time'].replace('', '00:00:00'), errors='coerce')
+    df['date'] = pd.to_datetime(df['date'], errors='coerce').dt.date
+    df = df.dropna(subset=['date', 'timestamp']).sort_values('date').reset_index(drop=True)
+    return df[['date', 'timestamp'] + STANDARD_HEADER[1:]] if not df.empty else None
+
+
+@_locked
+def read_daily_history(commodity):
+    """تاریخچه‌ی روزانه (یک ردیف/روز) = تب «<کالا>_Daily» + روزهای کامل‌نشده یا ثبت‌نشده‌ی تب اصلی (امروز و هر روزی که
+    هنوز خلاصه نشده) که از ردیف‌های تب اصلی ساخته می‌شن. خروجی None یعنی هیچ داده‌ای نبود."""
+    sheet_name = _daily_sheet_name(commodity)
+    stored, existing_dates = [], set()
+    try:
+        service = get_sheets_service()
+        got = service.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"{sheet_name}!A2:{DAILY_LAST_COL_LETTER}",
+        ).execute(num_retries=3).get('values', [])
+        stored = [r for r in got if r and str(r[0]).strip()]
+        existing_dates = {str(r[0]).strip() for r in stored}
+    except Exception as e:  # تب هنوز نیست/خونده نشد: فقط از تب اصلی ساخته می‌شه
+        logger.warning(f"⚠️ [{commodity}] خواندن {sheet_name} ممکن نشد ({type(e).__name__}) — از تب اصلی ساخته می‌شه")
+
+    tomorrow_str = (datetime.now(pytz.timezone(TIMEZONE)) + timedelta(days=1)).strftime('%Y-%m-%d')
+    # raise_on_error: اگه تب اصلی خونده نشه، نباید بی‌صدا گزارشی بدون «امروز» ساخته بشه (خطا → مسیر پشتیبان → گزارش لغو + خطا)
+    raw = read_from_sheets(commodity, raise_on_error=True)
+    fresh = build_daily_rows(raw, tomorrow_str, existing_dates)   # شامل امروز (ناقص) + روزهای خلاصه‌نشده
+    return _daily_rows_to_frame(stored + fresh)
+
+
+def _daily_closes_from_raw(commodity):
+    """مسیر پشتیبان (قدیمی): کل تب اصلی رو می‌خونه و آخرین ردیف هر روز رو برمی‌داره."""
+    rows = read_from_sheets(commodity)
+    if not rows:
+        logger.warning(f"⚠️ [{commodity}] داده‌ای از Sheets دریافت نشد")
+        return None
+    df = pd.DataFrame(rows, columns=STANDARD_HEADER)
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    numeric_cols = df.columns[1:]
+    df[numeric_cols] = df[numeric_cols].apply(pd.to_numeric, errors="coerce")
+    df["date"] = df["timestamp"].dt.date
+    # .last() روی هر گروهِ‌روز = «آخرین مقدار معتبر همون روز» برای هر ستون (نه جمع/میانگین)
+    daily = df.sort_values("timestamp").groupby("date", as_index=False).last()
+    return daily.sort_values("date").reset_index(drop=True)
+
+
+def load_daily_closes(commodity):
+    """منبع داده‌ی گزارش‌های هفتگی و ماهانه: یک ردیف (آخرین مقدار) برای هر روز، از تب «<کالا>_Daily» (+ امروز از تب
+    اصلی). اگه تب خالی/ناخونا بود به همون روش قدیمی (خواندن کل تب اصلی) برمی‌گرده. None = هیچ داده‌ای نبود."""
+    try:
+        df = read_daily_history(commodity)
+        if df is not None and not df.empty:
+            return df
+        logger.warning(f"⚠️ [{commodity}] تاریخچه‌ی روزانه خالی بود — از تب اصلی خونده می‌شه")
+    except Exception as e:
+        logger.warning(f"⚠️ [{commodity}] خواندن تاریخچه‌ی روزانه شکست خورد ({e}) — از تب اصلی خونده می‌شه")
+    return _daily_closes_from_raw(commodity)
