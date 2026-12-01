@@ -1225,6 +1225,24 @@ def _check_price_thresholds(bot_token, chat_id, th, commodity, label, current_sh
     return changed
 
 
+def _guarded(status, fn, *args, **kwargs):
+    """یک «چک هشدار» رو اجرا می‌کنه؛ اگه حین اون ارسال هر پیامی (بعد از retry) به‌خاطر خطای گذرا شکست خورد،
+    وضعیت (status) به قبل از همین چک برمی‌گرده تا اجرای بعدی دوباره تلاش کنه و هشدار گم نشه.
+    ⚠️ اگه یک چک چند پیام فرستاده باشه و فقط یکی شکسته باشه، هر چک برگردونده می‌شه و پیام‌های موفقش ممکنه
+    یک‌بار تکراری برن (تکراری بهتر از گم‌شده).
+    خروجی: خروجی خود چک (معمولاً bool: «status تغییر کرده»)، یا False بعد از برگرداندن وضعیت."""
+    snapshot = copy.deepcopy(status)
+    _SEND_STATE["failed"] = False
+    result = fn(*args, **kwargs)
+    if _SEND_STATE["failed"]:
+        _SEND_STATE["failed"] = False
+        status.clear()
+        status.update(snapshot)
+        logger.error(f"❌ ارسال هشدار «{getattr(fn, '__name__', fn)}» ناموفق — وضعیتش برنگشت داده شد تا اجرای بعدی دوباره تلاش کنه")
+        return False
+    return result
+
+
 def check_and_send_alerts(
     commodity,
     bot_token,
@@ -1399,16 +1417,16 @@ def _check_and_send_alerts(
             "percent_key": commodity, "extra": _fund_bubble_lines(holding_row, title="حباب"),
             "value": holding_row.get("value"),  # ارزش معاملات امروز؛ تا معامله‌ای نشده قیمت باز شدن ثبت نمی‌شه
         })
-    if check_day_move_alerts(bot_token, chat_id, day_assets, status, now):
+    if _guarded(status, check_day_move_alerts, bot_token, chat_id, day_assets, status, now):
         changed = True
 
     # هشدار قیمتی عسکه (از دارایی‌های rahavard؛ تو روز بدون صندوق هم چک می‌شه)
-    if commodity == "gold" and check_eskeh_price_alert(bot_token, chat_id, data["dfp"], status):
+    if commodity == "gold" and _guarded(status, check_eskeh_price_alert, bot_token, chat_id, data["dfp"], status):
         changed = True
 
     if not funds_open:
         # روز بدون صندوق (مثلاً پنج‌شنبه): بقیه‌ی هشدارها به داده‌ی صندوق‌ها وابسته‌ن و رد می‌شن
-        if _check_price_thresholds(
+        if _guarded(status, _check_price_thresholds, 
             bot_token, chat_id, th, commodity, label, current_shams, current_ounce,
             current_dollar, check_dollar, status,
         ):
@@ -1425,7 +1443,7 @@ def _check_and_send_alerts(
             )
 
     # هشدارهای حباب و پول حقیقی
-    bubble_status_changed = check_bubble_alerts(
+    bubble_status_changed = _guarded(status, check_bubble_alerts, 
         bot_token, chat_id, current_bubble, prev["bubble_weighted"],
         status, tz, now, commodity, label, avg_bubble=current_avg_bubble,
     )
@@ -1433,7 +1451,7 @@ def _check_and_send_alerts(
         changed = True
 
     if not warmup:
-        pol_status_changed = check_pol_alerts(
+        pol_status_changed = _guarded(status, check_pol_alerts, 
             bot_token, chat_id, current_pol, prev["pol_hagigi"],
             status, tz, now, commodity, label, same_day=prev["same_day"],
         )
@@ -1442,7 +1460,7 @@ def _check_and_send_alerts(
 
     # هشدار سخت خرید/فروش
     if not warmup:
-        hard_signal_changed = check_hard_signal_alert(
+        hard_signal_changed = _guarded(status, check_hard_signal_alert, 
             bot_token, chat_id, current_bubble, current_pol, current_ekhtelaf,
             status, tz, now, commodity, label, avg_bubble=current_avg_bubble,
         )
@@ -1458,7 +1476,7 @@ def _check_and_send_alerts(
     if bullion_key in data["dfp"].index and "Bubble" in data["dfp"].columns:
         v = data["dfp"].loc[bullion_key, "Bubble"]
         shams_bubble_now = float(v) if pd.notna(v) else None
-    if check_money_power_alert(
+    if _guarded(status, check_money_power_alert, 
         bot_token, chat_id, df_funds, shams_bubble_now,
         status, tz, now, commodity, label,
     ):
@@ -1466,7 +1484,7 @@ def _check_and_send_alerts(
 
     # هشدار جهش سرانه خرید بازار نسبت به میانگین چند روزه
     sarane_baseline = get_sarane_kharid_baseline(commodity)
-    sarane_spike_changed = check_sarane_kharid_spike_alert(
+    sarane_spike_changed = _guarded(status, check_sarane_kharid_spike_alert, 
         bot_token, chat_id, current_sarane_kharid, sarane_baseline,
         status, tz, now, commodity, label,
     )
@@ -1475,7 +1493,7 @@ def _check_and_send_alerts(
 
     # هشدار جهش سرانه فروش بازار نسبت به میانگین چند روزه
     sarane_forosh_baseline = get_sarane_forosh_baseline(commodity)
-    sarane_forosh_spike_changed = check_sarane_forosh_spike_alert(
+    sarane_forosh_spike_changed = _guarded(status, check_sarane_forosh_spike_alert, 
         bot_token, chat_id, current_sarane_forosh, sarane_forosh_baseline,
         status, tz, now, commodity, label,
     )
@@ -1492,7 +1510,7 @@ def _check_and_send_alerts(
         df_funds["avg_weekly_value"].sum()
         if not df_funds.empty and "avg_weekly_value" in df_funds.columns else None
     )
-    trade_value_changed = check_trade_value_alerts(
+    trade_value_changed = _guarded(status, check_trade_value_alerts, 
         bot_token, chat_id, total_value, prev["trade_value"], total_avg_monthly,
         status, tz, now, commodity, label, same_day=prev["same_day"],
         weekly_avg=total_avg_weekly,
@@ -1501,7 +1519,7 @@ def _check_and_send_alerts(
         changed = True
 
     # شکست میانگین ماهانه توسط میانگین ۵ روزه‌ی ارزش معاملات (به بالا/پایین)
-    trade_cross_changed = check_trade_value_avg_cross_alert(
+    trade_cross_changed = _guarded(status, check_trade_value_avg_cross_alert, 
         bot_token, chat_id, total_avg_weekly, total_avg_monthly, total_value,
         status, tz, now, commodity, label,
     )
@@ -1510,7 +1528,7 @@ def _check_and_send_alerts(
 
     # هشدار رشد ارزش معاملات امروز نسبت به کل دیروز (>=۵۰٪)
     prev_day_trade_value = get_previous_day_trade_value(commodity, now.date())
-    trade_value_dod_changed = check_trade_value_dod_growth_alert(
+    trade_value_dod_changed = _guarded(status, check_trade_value_dod_growth_alert, 
         bot_token, chat_id, total_value, prev_day_trade_value,
         status, tz, now, commodity, label, same_day=prev["same_day"],
         weekly_avg=total_avg_weekly, monthly_avg=total_avg_monthly,
@@ -1519,21 +1537,21 @@ def _check_and_send_alerts(
         changed = True
 
     # آستانه‌های قیمتی
-    if _check_price_thresholds(
+    if _guarded(status, _check_price_thresholds, 
         bot_token, chat_id, th, commodity, label, current_shams, current_ounce,
         current_dollar, check_dollar, status,
     ):
         changed = True
 
     # هشدار قیمتی نمادهای صندوق
-    fund_changed = check_fund_price_alerts(
+    fund_changed = _guarded(status, check_fund_price_alerts, 
         bot_token, chat_id, df_funds, status,
     )
     if fund_changed:
         changed = True
 
     # فیلتر آربیتراژ داینامیک — سوئیچ بین صندوق‌های هم‌کالا
-    switch_changed = check_switch_alert(
+    switch_changed = _guarded(status, check_switch_alert, 
         bot_token, chat_id, df_funds, status, tz, now, commodity, label,
     )
     if switch_changed:
@@ -2027,10 +2045,8 @@ def check_day_move_alerts(bot_token, chat_id, assets, status, now):
             if new_last != last:
                 rec["level"] = new_last
                 changed = True
-                if send:
-                    # بلافاصله بعد از ارسال ذخیره کن تا خطا/توقف بعدی در همین ران پله رو گم نکنه
-                    save_alert_status(status)
-                    logger.info(f"💾 پله‌ی {asset['name']} ({new_last}) در Gist ذخیره شد")
+                # (ذخیره‌ی میان‌راهی حذف شد: با rollback وضعیت وقتی ارسال شکست بخوره سازگار نبود؛ ذخیره‌ی نهایی تو
+                # finally بخش check_and_send_alerts حتی با exception هم انجام می‌شه)
         except Exception as e:
             logger.warning(f"⚠️ خطا در هشدار حرکت روزانه‌ی {asset.get('name')}: {e}")
 
@@ -2300,6 +2316,10 @@ def send_alert_threshold(asset, price, threshold, above, bot_token, chat_id, ext
 
 ALERT_SEND_MAX_ATTEMPTS = 3
 
+# اگه ارسال یک هشدار بعد از همه‌ی تلاش‌ها به‌خاطر خطای «گذرا» (شبکه/۵xx/۴۲۹) شکست بخوره، این پرچم true می‌شه و
+# _guarded وضعیت اون چک رو برمی‌گردونه تا اجرای بعدی دوباره تلاش کنه (قبلاً status «ارسال‌شده» می‌شد و هشدار گم بود).
+_SEND_STATE = {"failed": False}
+
 
 def send_alert_message(bot_token, chat_id, caption):
     """ارسال پیام هشدار به تلگرام با retry روی خطای گذرا (reset اتصال، تایم‌اوت، ۵xx، ۴۲۹).
@@ -2349,9 +2369,11 @@ def send_alert_message(bot_token, chat_id, caption):
                 time.sleep(1.5 * attempt)
             continue
 
-        # ۴xx دیگه (توکن/چت/متن نامعتبر) با تکرار درست نمی‌شه
-        logger.warning(f"⚠️ ارسال هشدار با خطا: {response.status_code}")
+        # ۴xx دیگه (توکن/چت/متن نامعتبر) با تکرار درست نمی‌شه: ERROR (برای کانال خطا) ولی وضعیت برنمی‌گرده،
+        # وگرنه همین هشدار هر دقیقه برای همیشه دوباره ارسال و رد می‌شد
+        logger.error(f"❌ ارسال هشدار با خطای غیرقابل‌تکرار {response.status_code} رد شد: {response.text[:200]}")
         return False
 
     logger.error(f"❌ ارسال هشدار بعد از {ALERT_SEND_MAX_ATTEMPTS} تلاش ناموفق ماند: {last_error}")
+    _SEND_STATE["failed"] = True
     return False
