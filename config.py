@@ -13,14 +13,14 @@ def is_force_run():
 # تنظیمات پرکاربرد
 
 # ── 🚨 آستانه‌های هشدار قیمتی ──
-DOLLAR_HIGH = 300_000
-DOLLAR_LOW = 295_000
+DOLLAR_HIGH = 305_000
+DOLLAR_LOW = 300_000
 # --- طلا ---
 SHAMS_HIGH = 35_500_000
 SHAMS_LOW = 33_500_000
 
-GOLD_HIGH = 3700
-GOLD_LOW = 3600
+GOLD_HIGH = 3800
+GOLD_LOW = 3700
 
 # --- نقره ---
 SILVER_SHAMS_HIGH = 500_000
