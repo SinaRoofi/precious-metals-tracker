@@ -25,6 +25,7 @@ from utils.data_processor import process_market_data, weighted_mean
 from utils.telegram_sender import send_to_telegram, flush_rich_report
 from utils.holidays import is_iranian_holiday, is_funds_trading_day
 from utils.sheets_storage import save_to_sheets, read_from_sheets, clear_old_data, summarize_days, SheetsReadError
+from utils import gist_store
 from utils.log_safety import redact
 from utils.alerts import check_and_send_alerts
 from utils import error_notifier
@@ -125,23 +126,39 @@ def get_dollar_yesterday_from_sheet(commodity, today_date, rows=None):
         return None, None, False
 
 
-def _is_first_run_today(rows, today_str):
-    """rows = ردیف‌های شیت «قبل از ذخیره‌ی این ران». اگه آخرین ردیف مال امروز نباشه، این اولین ران روزه."""
-    try:
-        return not rows or not str(rows[-1][0]).startswith(today_str)
-    except (IndexError, TypeError):
-        return False
+DAILY_MAINTENANCE_FILE = "daily_maintenance.json"  # فایل Gist: {"gold": "تاریخ آخرین نگهداری موفق", "silver": ...}
 
 
-DAILY_MAINTENANCE_RUNS = 3  # خلاصه‌ی روزانه/پاک‌سازی تو این تعداد ران اول روز تلاش می‌شه (اگه اولی شکست خورد، بعدی‌ها دوباره)
+def run_daily_maintenance(commodities, today_str):
+    """نگهداری روزانه‌ی شیت، «یک‌بار در روز» برای هر کالا، اولین رانی که علامت امروز رو تو Gist نبینه (پس اگه کد وسط
+    روز هم جایگذاری بشه، همون ران بعدی انجامش می‌ده؛ نه فقط اول روز):
+      ۱) خلاصه‌ی روزهای کامل‌شده → تب دائمی «<کالا>_Daily» (idempotent)
+      ۲) فقط اگه خلاصه‌سازی موفق بود: پاک‌سازی ردیف‌های قدیمی‌تر از KEEP_DAYS (وگرنه داده‌ی اون روزها گم می‌شد)
+      ۳) علامت امروز تو Gist ثبت می‌شه تا بقیه‌ی ران‌های امروز دوباره انجامش ندن.
+    شکست = علامت ثبت نمی‌شه و ران بعدی دوباره تلاش می‌کنه (ERROR لاگ می‌شه). تو FORCE_RUN صدا زده نمی‌شه."""
+    if not gist_store.is_configured():
+        logger.warning("⚠️ GIST تنظیم نشده — نگهداری روزانه‌ی شیت انجام نشد")
+        return
+    marker, state = gist_store.read_json(DAILY_MAINTENANCE_FILE, "خواندن daily_maintenance")
+    if state not in ("ok", "missing"):
+        logger.warning(f"⚠️ علامت نگهداری روزانه خونده نشد ({state}) — ران بعدی دوباره تلاش می‌کنه")
+        return
+    marker = marker if isinstance(marker, dict) else {}
 
-
-def _needs_daily_maintenance(rows, today_str):
-    """True تو ۳ ران اول هر روز: اگه از ۳ ردیف آخرِ «قبل از این ران» کمتر از ۳تاش مال امروز باشه (یعنی این ران، ران ۱ تا ۳ امروزه)."""
-    try:
-        return sum(1 for r in rows[-DAILY_MAINTENANCE_RUNS:] if str(r[0]).startswith(today_str)) < DAILY_MAINTENANCE_RUNS
-    except (IndexError, TypeError):
-        return False
+    changed = False
+    for commodity in commodities:
+        if marker.get(commodity) == today_str:
+            continue
+        ok, appended = summarize_days(commodity)
+        if not ok:
+            logger.error(f"❌ [{commodity}] خلاصه‌ی روزانه ناموفق — پاک‌سازی انجام نشد تا داده از دست نره؛ ران بعدی دوباره تلاش می‌کنه")
+            continue
+        logger.info(f"🧹 [{commodity}] نگهداری روزانه: {appended} روز خلاصه شد؛ پاک‌سازی داده‌های قدیمی‌تر از KEEP_DAYS")
+        clear_old_data(commodity)
+        marker[commodity] = today_str
+        changed = True
+    if changed:
+        gist_store.write_json(DAILY_MAINTENANCE_FILE, marker, "ذخیره daily_maintenance")
 
 
 # ════════════════════════════════════════════════════════════════
@@ -461,21 +478,9 @@ async def main():
                 if not ok:
                     failed.append(commodity)
 
-        # نگه‌داری روزانه (فقط تو ۳ ران اول روز، نه هر دقیقه):
-        #   ۱) خلاصه‌ی روزهای کامل‌شده → تب دائمی «<کالا>_Daily» (idempotent؛ روزی که قبلاً نوشته شده تکرار نمی‌شه)
-        #   ۲) فقط اگه خلاصه‌سازی موفق بود: پاک‌سازی ردیف‌های قدیمی‌تر از KEEP_DAYS (وگرنه داده‌ی اون روزها گم می‌شد).
-        # اگه خلاصه‌سازی شکست بخوره، ران بعدی (تا ۳ ران اول) دوباره تلاش می‌کنه و پاک‌سازی عقب می‌افته.
+        # نگهداری روزانه‌ی شیت (خلاصه‌ی روزانه + پاک‌سازی): یک‌بار در روز برای هر کالا، با علامت تو Gist
         if not force_run:
-            for commodity, rows_before in yesterday_rows.items():
-                if not _needs_daily_maintenance(rows_before, today_str):
-                    continue
-                ok, appended = await asyncio.to_thread(summarize_days, commodity)
-                if not ok:
-                    logger.error(f"❌ [{commodity}] خلاصه‌ی روزانه ناموفق — پاک‌سازی امروز انجام نشد تا داده از دست نره")
-                    continue
-                if _is_first_run_today(rows_before, today_str) or appended:
-                    logger.info(f"🧹 [{commodity}] پاک‌سازی داده‌های قدیمی‌تر از KEEP_DAYS")
-                    await asyncio.to_thread(clear_old_data, commodity)
+            await asyncio.to_thread(run_daily_maintenance, list(yesterday_rows.keys()), today_str)
 
         # تنها پیام گزارش کانال: یک پیام Rich برای طلا + نقره (هر کالا تو حلقه‌ی بالا stage شده).
         # آخر حلقه یک‌جا می‌ره: اولین اجرای روز = پیام جدید، اجراهای بعدی = ویرایش همون پیام.
