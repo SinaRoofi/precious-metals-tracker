@@ -97,11 +97,7 @@ def process_market_data(
             logger.warning(f"⚠️ [{commodity}] دارایی‌های غایب در پاسخ API (NaN می‌شن): {missing_assets}")
         dfp = dfp.reindex(ASSET_ORDER[commodity])
 
-        # عسکه: رهاورد قیمتش رو «×۱۰۰ = تومان» می‌ده (مثلاً 2,540,060 → 254,006,000 تومان)؛ اینجا به ریال هم‌مقیاس
-        # بقیه‌ی سکه‌ها می‌بریمش تا همه‌جا divisor=10 جواب تومان بده. اگه عسکه تو پاسخ نبود (NaN)، دست نمی‌زنیم.
-        if ESKEH_SLUG in dfp.index:
-            dfp["close_price"] = pd.to_numeric(dfp["close_price"], errors="coerce").astype(float)
-            dfp.loc[ESKEH_SLUG, "close_price"] = dfp.loc[ESKEH_SLUG, "close_price"] * ESKEH_RIAL_SCALE
+        dfp = apply_raw_price_scales(dfp)
         dfp.insert(1, "Value", np.nan)
         dfp["pricing_dollar"] = np.nan
         dfp[f"pricing_{commodity}"] = np.nan
@@ -141,6 +137,27 @@ def flatten_entities(df, list_col="related_entities"):
             errors="ignore",
         )
     return df
+
+
+# نمادهایی که رهاورد قیمتشون رو «×۱۰۰ = تومان» می‌ده (مثلاً 2,540,060 → 254,006,000 تومان). اینجا به ریال هم‌مقیاس
+# بقیه‌ی دارایی‌ها (×۱۰۰۰) می‌بریمشون تا همه‌جا (نمایش با divisor=10، حباب، دلار/اونس ضمنی) جواب درست بده.
+# قبلاً «سطلا» (سکه بورس کالا) این تبدیل رو نداشت و ÷۱۰ نمایش داده می‌شد. نماد جدیدی با همین ویژگی رو اینجا اضافه کن.
+RAW_PRICE_SCALE = {
+    ESKEH_SLUG: ESKEH_RIAL_SCALE,
+    "سطلا": 1000,
+}
+
+
+def apply_raw_price_scales(dfp):
+    """close_price نمادهای RAW_PRICE_SCALE رو ضرب می‌کنه. نمادی که تو پاسخ نبود (یا قیمتش NaN) دست نمی‌خوره."""
+    present = [slug for slug in RAW_PRICE_SCALE if slug in dfp.index]
+    if not present:
+        return dfp
+    dfp = dfp.copy()
+    dfp["close_price"] = pd.to_numeric(dfp["close_price"], errors="coerce").astype(float)
+    for slug in present:
+        dfp.loc[slug, "close_price"] = dfp.loc[slug, "close_price"] * RAW_PRICE_SCALE[slug]
+    return dfp
 
 
 def weighted_mean(df, col, weight="value"):
