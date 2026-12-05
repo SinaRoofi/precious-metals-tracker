@@ -250,10 +250,6 @@ API_URLS = {
     'gold': {
         'intrinsic': 'https://rahavard365.com/api/v2/gold/intrinsic-values',
         'light_charts': 'https://rahavard365.com/api/v2/gold/light-charts',
-        # ⚠️ ۲۰۲۶/۰۵/۲۵: ساختار سایت تریدرآرنا عوض شد. اندپوینت قدیمی
-        # (data/industries-stocks-csv/gold-funds) حذف شده و الان یک
-        # snapshot JSON تودرتو برمی‌گرداند (نه دیگر آرایه‌ی ایندکس‌دار).
-        # timeframe=12 پارامتر بازه‌ی ریسک است؛ همانی که سایت خودش می‌فرستد.
         'funds': 'https://tradersarena.ir/data/industries/gold-funds/snapshot',
     },
     'silver': {
@@ -263,7 +259,6 @@ API_URLS = {
     },
 }
 
-# پارامتر timeframe برای اندپوینت جدید snapshot صندوق‌های تریدرآرنا
 FUNDS_SNAPSHOT_TIMEFRAME = 12
 
 # ════════════════════════════════════════════════════════════════
@@ -373,7 +368,7 @@ ASSET_ORDER = {
         "نیم-سکه",
         "ربع-سکه",
         "سکه-1-گرمی",
-    ] + ([ESKEH_SLUG] if ESKEH_ACTIVE else []),   # عسکه: آخر لیست (ایندکس بقیه‌ی دارایی‌ها دست نمی‌خوره)؛ ۱۹ آذر ۱۴۰۵ خودکار حذف می‌شه
+    ] + ([ESKEH_SLUG] if ESKEH_ACTIVE else []),   
     'silver': [
         "شمش-نقره",
         "نقره-گرمی-999",
@@ -423,8 +418,6 @@ FONT_REGULAR_PATH = "assets/fonts/Vazirmatn-Regular.ttf"
 MAX_RETRIES = 3
 RETRY_DELAY = 2
 REQUEST_TIMEOUT = (5, 60)
-# سقف کل زمانِ «همه‌ی تلاش‌های یک fetch» (ثانیه). بدون این سقف، ۳ تلاش × (۵+۶۰)s + sleep می‌تونست ≈۳.۴ دقیقه
-# طول بکشه و با ساخت چارت/ارسال تلگرام از timeout-minutes=5 workflow رد بشه؛ تریگر هر ۱ دقیقه‌ست و ران کهنه ارزشی نداره.
 FETCH_DEADLINE_SECONDS = 90
 
 HTTP_HEADERS = {
