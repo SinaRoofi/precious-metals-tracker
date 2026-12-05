@@ -604,11 +604,18 @@ def read_daily_history(commodity):
     stored, existing_dates = [], set()
     try:
         service = get_sheets_service()
-        got = service.spreadsheets().values().get(
-            spreadsheetId=SHEET_ID, range=f"{sheet_name}!A2:{DAILY_LAST_COL_LETTER}",
-        ).execute(num_retries=3).get('values', [])
-        stored = [r for r in got if r and str(r[0]).strip()]
-        existing_dates = {str(r[0]).strip() for r in stored}
+        header = (service.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"{sheet_name}!A1:Z1",
+        ).execute(num_retries=3).get('values') or [[]])[0]
+        if header == DAILY_HEADER:
+            got = service.spreadsheets().values().get(
+                spreadsheetId=SHEET_ID, range=f"{sheet_name}!A2:{DAILY_LAST_COL_LETTER}",
+            ).execute(num_retries=3).get('values', [])
+            stored = [r for r in got if r and str(r[0]).strip()]
+            existing_dates = {str(r[0]).strip() for r in stored}
+        elif header:
+            # قالب قدیمی/ناشناخته: ستون‌ها جابه‌جا خونده می‌شد؛ تا مهاجرت (تو اولین نگهداری روزانه) ازش استفاده نمی‌کنیم
+            logger.warning(f"⚠️ [{commodity}] قالب {sheet_name} با قالب فعلی نمی‌خونه — فعلاً از تب اصلی ساخته می‌شه")
     except Exception as e:  # تب هنوز نیست/خونده نشد: فقط از تب اصلی ساخته می‌شه
         logger.warning(f"⚠️ [{commodity}] خواندن {sheet_name} ممکن نشد ({type(e).__name__}) — از تب اصلی ساخته می‌شه")
 
