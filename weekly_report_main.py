@@ -8,6 +8,7 @@ import jdatetime
 import pytz
 
 from config import LOG_FILE, LOG_FORMAT, LOG_LEVEL, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TIMEZONE
+from utils.sheets_storage import summarize_days
 from utils.telegram_sender import send_weekly_report
 
 
@@ -41,6 +42,18 @@ error_notifier.install()  # جمع‌آوری لاگ‌های ERROR برای گ�
 COMMODITIES = ["gold", "silver"]
 
 
+def _write_today_summary():
+    """پنج‌شنبه‌شب (گزارش هفتگی بعد از آخرین ران بازار می‌آد): ردیف «امروز» رو هم تو تب خلاصه‌ی روزانه می‌نویسه تا
+    پنج‌شنبه تا شنبه منتظر نمونه. هیچ‌وقت نتیجه‌ی گزارش رو خراب نمی‌کنه؛ شکستش ERROR لاگ می‌شه (→ کانال خطا)."""
+    for commodity in COMMODITIES:
+        try:
+            ok, appended = summarize_days(commodity, include_today=True)
+            logger.info(f"📅 [{commodity}] ردیف امروز تو خلاصه‌ی روزانه: {'نوشته شد' if appended else 'نیاز به نوشتن نبود'}"
+                        if ok else f"⚠️ [{commodity}] ردیف امروز تو خلاصه‌ی روزانه نوشته نشد")
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"❌ [{commodity}] خطا در نوشتن ردیف امروز تو خلاصه‌ی روزانه: {e}")
+
+
 def main():
     tehran_tz = pytz.timezone(TIMEZONE)
     now = datetime.now(tehran_tz)
@@ -53,6 +66,10 @@ def main():
     # بازار. اگه پنج‌شنبه تعطیل رسمی باشه هم باید گزارش (با داده‌ی شنبه تا چهارشنبه) بیاد.
     # اگه هفته اصلاً داده نداشته باشه (مثلاً تعطیلات نوروز)، send_weekly_report خودش لغو می‌کنه.
     logger.info(f"📆 تاریخ اجرا: {now.strftime('%Y-%m-%d')}")
+
+    # اول ردیف «امروز» (پنج‌شنبه) تو تب خلاصه‌ی روزانه نوشته می‌شه، بعد گزارش ساخته می‌شه تا خودش از همون تب بخونه.
+    # (اگه نوشتنش شکست بخوره، گزارش امروز رو زنده از تب اصلی می‌سازه و نتیجه‌ی گزارش خراب نمی‌شه.)
+    _write_today_summary()
 
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         logger.error("❌ TELEGRAM_BOT_TOKEN یا TELEGRAM_CHAT_ID در Secrets تنظیم نشده!")
