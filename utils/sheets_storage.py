@@ -539,9 +539,12 @@ def _prepare_daily_tab(service, sheet_name):
 
 
 @_locked
-def summarize_days(commodity):
+def summarize_days(commodity, include_today=False):
     """روزهای کامل‌شده‌ی تب اصلی که هنوز تو تب خلاصه نیستن رو (idempotent) به تب «<کالا>_Daily» اضافه می‌کنه.
     باید قبل از clear_old_data صدا زده بشه تا داده‌ی ردیف‌های قدیمی گم نشه.
+
+    include_today=True: «امروز» هم نوشته می‌شه (فقط وقتی امن است که آخرین ران بازار گذشته باشد؛ مثلاً گزارش هفتگی
+    پنج‌شنبه‌شب). روز نوشته‌شده بعداً دوباره نوشته نمی‌شه (existing_dates)، پس بعد از اون روز تغییر نمی‌کنه.
 
     Returns: (ok, appended) — ok=False یعنی خلاصه‌سازی ناموفق بود (caller نباید پاک‌سازی کنه)؛
     appended = تعداد روز اضافه‌شده تو این فراخوانی. تو FORCE_RUN چیزی نوشته نمی‌شه."""
@@ -561,8 +564,9 @@ def summarize_days(commodity):
         existing_dates = {str(r[0]).strip() for r in existing if r}
 
         rows = read_from_sheets(commodity, raise_on_error=True)
-        today_str = datetime.now(pytz.timezone(TIMEZONE)).strftime('%Y-%m-%d')
-        new_rows = build_daily_rows(rows, today_str, existing_dates)
+        now_tehran = datetime.now(pytz.timezone(TIMEZONE))
+        cutoff_str = (now_tehran + timedelta(days=1) if include_today else now_tehran).strftime('%Y-%m-%d')
+        new_rows = build_daily_rows(rows, cutoff_str, existing_dates)
         if not new_rows:
             logger.info(f"ℹ️ [{commodity}] خلاصه‌ی روزانه‌ی جدیدی برای اضافه‌کردن نیست")
             return True, 0
