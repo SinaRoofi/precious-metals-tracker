@@ -533,7 +533,6 @@ def _compute_sarane_kharid_baseline(commodity, today):
 # Fund_df محاسبه می‌شه، نه از شیت) همیشه مثبته و باید با baseline هم‌علامت باشه.
 # ════════════════════════════════════════════════════════════════
 
-SARANE_FOROSH_BASELINE_CACHE = None
 
 
 def get_sarane_forosh_baseline_store():
