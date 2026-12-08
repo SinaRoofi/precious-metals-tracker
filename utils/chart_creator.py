@@ -2,7 +2,6 @@
 
 import logging
 import pytz
-import math
 from datetime import datetime
 import pandas as pd
 import plotly.graph_objects as go
@@ -16,7 +15,7 @@ from config import (
     CHART_WIDTH, CHART_HEIGHT, CHART_SCALE,
     COLOR_POSITIVE, COLOR_NEGATIVE, COLOR_BACKGROUND,
     COLOR_GRID, COLOR_GOLD, COLOR_SILVER, CHANNEL_HANDLE,
-    TIMEZONE, Y_AXIS_STEP
+    TIMEZONE,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,27 +44,6 @@ COLD_START_ZERO_COLUMNS = [
     'pol_hagigi', 'sarane_kharid_weighted',
     'sarane_forosh_weighted', 'ekhtelaf_sarane_weighted',
 ]
-
-
-def round_to_nearest(value, step=Y_AXIS_STEP):
-    """گرد کردن عدد به نزدیک‌ترین مضرب step"""
-    return round(value / step) * step
-
-
-def calculate_y_range_with_steps(data_min, data_max, step=Y_AXIS_STEP):
-    """محاسبه محدوده محور Y با گام‌های مشخص"""
-    if data_min == 0 and data_max == 0:
-        return -step, step
-
-    if data_min == data_max:
-        return data_min - step, data_max + step
-
-    y_min = math.floor(data_min / step) * step
-    y_max = math.ceil(data_max / step) * step
-    margin = step * 0.3
-    y_min -= margin
-    y_max += margin
-    return y_min, y_max
 
 
 def create_market_charts(commodity, funds_open=True):
