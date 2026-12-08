@@ -42,9 +42,22 @@ error_notifier.install()  # جمع‌آوری لاگ‌های ERROR برای گ�
 COMMODITIES = ["gold", "silver"]
 
 
-def _write_today_summary():
+SUMMARY_WEEKDAY = 3   # پنج‌شنبه (weekday پایتون: دوشنبه=0)
+SUMMARY_MIN_HOUR = 18  # قبل از این ساعت ممکنه هنوز ران‌های بازار مونده باشه → ردیف ناقص نوشته می‌شد
+
+
+def _now_tehran():
+    return datetime.now(pytz.timezone(TIMEZONE))
+
+
+def _write_today_summary(now=None):
     """پنج‌شنبه‌شب (گزارش هفتگی بعد از آخرین ران بازار می‌آد): ردیف «امروز» رو هم تو تب خلاصه‌ی روزانه می‌نویسه تا
-    پنج‌شنبه تا شنبه منتظر نمونه. هیچ‌وقت نتیجه‌ی گزارش رو خراب نمی‌کنه؛ شکستش ERROR لاگ می‌شه (→ کانال خطا)."""
+    پنج‌شنبه تا شنبه منتظر نمونه. فقط «پنج‌شنبه و بعد از ساعت ۱۸»: اجرای دستی گزارش هفتگی وسط روز یا روز دیگه ردیف
+    ناقص نمی‌نویسه (ردیفِ نوشته‌شده دیگه به‌روز نمی‌شه). هیچ‌وقت نتیجه‌ی گزارش رو خراب نمی‌کنه؛ شکستش ERROR لاگ می‌شه."""
+    now = now or _now_tehran()
+    if now.weekday() != SUMMARY_WEEKDAY or now.hour < SUMMARY_MIN_HOUR:
+        logger.info(f"ℹ️ ردیف امروز تو خلاصه‌ی روزانه نوشته نشد (فقط پنج‌شنبه بعد از ساعت {SUMMARY_MIN_HOUR}؛ الان {now:%A %H:%M})")
+        return
     for commodity in COMMODITIES:
         try:
             ok, appended = summarize_days(commodity, include_today=True)
