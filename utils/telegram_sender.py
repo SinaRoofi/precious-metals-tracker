@@ -23,7 +23,6 @@ from config import (
     REQUEST_TIMEOUT, TIMEZONE, LOW_VALUE, VALUE, HIGH_VALUE, VALUE_DIFF,
     ASSET_ORDER, PRICING_FACTORS, TROY_OZ, GOLD_YEAR_END_OUNCE_TARGET,
     SILVER_YEAR_END_OUNCE_TARGET,
-    ESKEH_SLUG, ESKEH_ACTIVE, eskeh_days_to_maturity, eskeh_floor_return, eskeh_annualized_return,
 )
 from utils.chart_creator import create_market_charts
 from utils.alerts import get_sarane_kharid_baseline, get_sarane_forosh_baseline
@@ -300,10 +299,6 @@ CAPTION_ASSETS = {
         # ربع سکه: کم‌اهمیت‌ترین آیتم، مثل امامی؛ داده‌ی نامعتبرش از پیام حذف می‌شه
         # توسط fallback طول کپشن (حد ۱۰۲۴ تلگرام) اول از همه حذف می‌شه.
         {"key": "ربع-سکه", "title": "🟠 ربع سکه", "unit": "تومان", "divisor": 10, "show_ounce_calc": False, "style": "capsule", "quarter_coin_only": True},
-        # عسکه (سلف استاندارد سکه مرکزی): از همون JSON رهاورد مثل بقیه‌ی دارایی‌ها میاد؛ ۱۹ آذر ۱۴۰۵ خودکار حذف می‌شه.
-        # چیدمان Rich یه بلاک مخصوص داره (قیمت + حداقل بازده + روز تا سررسید)؛ eskeh=True یعنی جزو جدول معمولی دارایی‌ها نیست.
-        *([{"key": ESKEH_SLUG, "title": "🏦 عسکه", "unit": "تومان", "divisor": 10, "show_ounce_calc": False,
-            "style": "capsule", "eskeh": True}] if ESKEH_ACTIVE else []),
     ],
     "silver": [
         {"key": "شمش-نقره", "title": "⬜ شمش نقره بورس کالا", "unit": "تومان", "divisor": 10, "show_ounce_calc": True},
@@ -426,7 +421,7 @@ def send_to_telegram(commodity, bot_token, chat_id, data, dollar_prices, global_
 
     funds_open=False (روزی که بازار صندوق‌ها بسته‌ست، مثل پنج‌شنبه): همون دو تصویر + چیدمان، ولی بدون صندوق‌ها:
     تصویر اول جدول قیمت/R-R/بازده بازار غیرصندوقیه به‌جای نقشه‌ی صندوق‌ها، تصویر دوم نمودارهای ۴ پنل اول،
-    و بخش صندوق‌ها (و عسکه) تو پیام نمیاد.
+    و بخش صندوق‌ها تو پیام نمیاد.
 
     Returns: True = بخش آماده شد | False = ساخت ناموفق (این کالا تو پیام نمیاد)."""
     if commodity not in CAPTION_ASSETS:
@@ -1201,14 +1196,12 @@ def _implied_prices(commodity, key, close_price, global_price, dollar_last):
 def build_report_ctx(commodity, data, dollar_prices, global_price, global_yesterday,
                      yesterday_close, global_time, dirham_price=None,
                      tether_price=None, tether_change_percent=None, funds_open=True):
-    """داده‌ی ساخت‌یافته‌ی (ctx) بخش یک کالا برای پیام Rich: خلاصه بازار، دلار، اونس، صندوق‌ها، دارایی‌ها، عسکه.
+    """داده‌ی ساخت‌یافته‌ی (ctx) بخش یک کالا برای پیام Rich: خلاصه بازار، دلار، اونس، صندوق‌ها، دارایی‌ها.
     (کپشن متنی قدیمی حذف شده؛ پیام فقط Rich است.)"""
     label = COMMODITY_LABEL[commodity]
     assets_config = CAPTION_ASSETS[commodity]
     # funds_open=False (مثلاً پنج‌شنبه): بازار صندوق‌ها بسته‌ست و داده‌ی صندوق‌ها همون چهارشنبه‌ست؛ بلاک
     # صندوق‌ها از کپشن حذف می‌شه. دلار، اونس، شمش، سکه و طلا/نقره‌ی گرمی مثل روز عادی می‌مونن.
-    # عسکه پنج‌شنبه معامله نمی‌شه، پس اون روز تو گزارش نمیاد. تاگل‌ها (config.py): False = نمیاد.
-    show_eskeh = funds_open and _caption_flag("SHOW_ESKEH_IN_REPORT", True) and ESKEH_ACTIVE
     show_dirham = _caption_flag("SHOW_DIRHAM_IN_CAPTION", True)
     # قیمت‌های دلاری اونس (و اونس ضمنی): نقره همه‌جا دو رقم اعشار، طلا گرد
     ounce_fmt = ",.2f" if commodity == "silver" else ",.0f"
@@ -1463,39 +1456,12 @@ def build_report_ctx(commodity, data, dollar_prices, global_price, global_yester
     sens_table = ({"title": "📊 حساسیت بازده شمش به اونس و دلار", **sens} if sens else None)
 
     assets_ctx = []
-    eskeh_ctx = None
     for asset_cfg in assets_config:
         key = asset_cfg["key"]
         if key not in dfp.index:
             logger.warning(f"⚠️ [{commodity}] دارایی '{key}' در dfp پیدا نشد — از گزارش Rich حذف شد")
             continue
         row = dfp.loc[key]
-        if asset_cfg.get("eskeh"):
-            # عسکه: بلاک مخصوص خودش (قیمت، تغییر، حداقل بازده تا سررسید، روز تا سررسید). داده‌ی ناقص/بعد از سررسید = نمیاد.
-            days_left = eskeh_days_to_maturity()
-            if (not show_eskeh or days_left < 0 or pd.isna(row["close_price"]) or row["close_price"] <= 0
-                    or pd.isna(row["close_price_change_percent"])):
-                if show_eskeh:
-                    logger.warning(f"⚠️ [{commodity}] داده‌ی عسکه نامعتبر/سررسید گذشته — از گزارش Rich حذف شد")
-                continue
-            e_price = row["close_price"] / asset_cfg["divisor"]
-            e_floor = eskeh_floor_return(e_price) * 100
-            e_annual = eskeh_annualized_return(e_price, days_left)
-            e_annual_txt = "—" if e_annual is None else cpct(e_annual * 100, 1)
-            trade_time = row.get("last_trade_time")
-            eskeh_ctx = {
-                "title": "🏦 عسکه",
-                "time": trade_time[:5] if trade_time else "",
-                "rows": [
-                    ["قیمت (تومان)", f"{e_price:,.0f}"],
-                    ["تغییر روزانه", cpct(row["close_price_change_percent"], 1)],
-                    ["حداقل بازده تا سررسید", cpct(e_floor, 1)],
-                    ["بازده سالانه‌شده (حداقل)", e_annual_txt],
-                    ["حباب", pct(row["Bubble"], 1)],
-                    ["تا سررسید", "امروز (آخرین روز)" if days_left == 0 else f"{days_left} روز"],
-                ],
-            }
-            continue
         if asset_cfg.get("quarter_coin_only") and (
             pd.isna(row["close_price"]) or row["close_price"] <= 0 or pd.isna(row["close_price_change_percent"])
         ):
@@ -1547,7 +1513,6 @@ def build_report_ctx(commodity, data, dollar_prices, global_price, global_yester
         "ounce": ounce_ctx,
         "funds": funds_ctx,
         "assets": assets_ctx,
-        "eskeh": eskeh_ctx,
         "quick": quick,
         "channel": CHANNEL_HANDLE,
     }
