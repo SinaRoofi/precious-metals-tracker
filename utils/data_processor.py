@@ -4,7 +4,7 @@
 import pandas as pd
 import numpy as np
 import logging
-from config import ASSET_ORDER, PRICING_FACTORS, TROY_OZ, ESKEH_SLUG, ESKEH_RIAL_SCALE
+from config import ASSET_ORDER, PRICING_FACTORS, TROY_OZ
 
 pd.set_option("future.no_silent_downcasting", True)
 logger = logging.getLogger(__name__)
@@ -139,11 +139,10 @@ def flatten_entities(df, list_col="related_entities"):
     return df
 
 
-# نمادهایی که رهاورد قیمتشون رو «×۱۰۰ = تومان» می‌ده (مثلاً 2,540,060 → 254,006,000 تومان). اینجا به ریال هم‌مقیاس
+# نمادهایی که رهاورد قیمتشون رو «×۱۰۰ = تومان» می‌ده (مثلاً 2,612,990 → 261,299,000 تومان). اینجا به ریال هم‌مقیاس
 # بقیه‌ی دارایی‌ها (×۱۰۰۰) می‌بریمشون تا همه‌جا (نمایش با divisor=10، حباب، دلار/اونس ضمنی) جواب درست بده.
-# قبلاً «سطلا» (سکه بورس کالا) این تبدیل رو نداشت و ÷۱۰ نمایش داده می‌شد. نماد جدیدی با همین ویژگی رو اینجا اضافه کن.
+# «سطلا» (سکه بورس کالا) قبلاً این تبدیل رو نداشت و ÷۱۰ نمایش داده می‌شد. نماد جدیدی با همین ویژگی رو اینجا اضافه کن.
 RAW_PRICE_SCALE = {
-    ESKEH_SLUG: ESKEH_RIAL_SCALE,
     "سطلا": 1000,
 }
 
