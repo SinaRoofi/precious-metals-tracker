@@ -8,7 +8,7 @@
 
 چیدمان (از بالا به پایین):
   آپدیت  →  ⚡ خلاصه بازار (دلار/دلار درهم/اونس/شمش/صندوق‌ها)  →  💵 دلار  →  برای هر کالا: عنوان، اسلایدشوی عکس‌ها،
-  اونس، صندوق‌ها، «قیمت دارایی‌ها» (یک جدول جمع‌وجور)، 🔬 دلار/اونس ضمنی (تاشو)، ⚖️ R/R شمش، 🏦 عسکه  →  هندل کانال
+  اونس، صندوق‌ها، «قیمت دارایی‌ها» (یک جدول جمع‌وجور)، 🔬 دلار/اونس ضمنی (تاشو)، ⚖️ R/R شمش  →  هندل کانال
 """
 
 import html as _html
@@ -155,16 +155,8 @@ def _assets_html(ctx):
     return parts
 
 
-def _eskeh_html(ctx):
-    e = ctx.get("eskeh")
-    if not e:
-        return []
-    return _collapsible(f"{e['title']}{_time_tag(e.get('time'))}",
-                        [_table(["شاخص", "مقدار"], e["rows"], [None, "center"])])
-
-
 def _commodity_html(ctx):
-    """اونس، صندوق‌ها، دارایی‌ها، R/R و عسکه."""
+    """اونس، صندوق‌ها، دارایی‌ها و R/R."""
     o = ctx["ounce"]
     parts = [f"<h3>{_e(o['title'])}{_time_tag(o.get('time'))}</h3>",
              _table(o["head"], o["rows"], [None, "center", "center", "center"])]
@@ -181,7 +173,6 @@ def _commodity_html(ctx):
             parts += _collapsible(top["summary"], [_table(top["headers"], top["rows"], [None, "center", "center", "center"])])
 
     parts += _assets_html(ctx)
-    parts += _eskeh_html(ctx)
     return parts
 
 
