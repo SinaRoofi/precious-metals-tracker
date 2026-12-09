@@ -13,11 +13,11 @@ def is_force_run():
 # تنظیمات پرکاربرد
 
 # ── 🚨 آستانه‌های هشدار قیمتی ──
-DOLLAR_HIGH =295_000
-DOLLAR_LOW = 290_000
+DOLLAR_HIGH = 300_000
+DOLLAR_LOW = 295_000
 # --- طلا ---
 SHAMS_HIGH = 35_000_000
-SHAMS_LOW = 34_000_000
+SHAMS_LOW = 33_500_000
 
 GOLD_HIGH = 3800
 GOLD_LOW = 3700
@@ -34,9 +34,6 @@ SILVER_LOW = 40
 FUND_PRICE_ALERTS = {
     "عیار": {"high": 720_000, "low": 700_000},
 }
-
-# --- هشدار قیمتی عسکه (
-ESKEH_PRICE_ALERT = {"high": 2_580_000, "low": 2_520_000}
 
 # ── 📦 صندوقی که الان نگه‌داری می‌کنی ──
 # نماد صندوقی که الان در هر کالا نگه‌داری می‌شود. None یعنی فعلاً پوزیشنی
@@ -72,7 +69,6 @@ SILVER_YEAR_END_OUNCE_TARGET = 50
 # ── 🧾 تاگل‌های گزارش تلگرام (پیام Rich) ──
 SHOW_TETHER_IN_CAPTION = False   # 💲 تتر
 SHOW_DIRHAM_IN_CAPTION = True    # 🇦🇪 درهم
-SHOW_ESKEH_IN_REPORT = True      # 🏦 عسکه + 🎯 حداقل بازده
 
 # ════════════════════════════════════════════════════════════════
 # 🔧 تنظیم دقیق هشدارها — کمتر ویرایش می‌شه
@@ -301,53 +297,6 @@ TREEMAP_COLORSCALE = [
 Y_AXIS_STEP = 50
 
 # ════════════════════════════════════════════════════════════════
-# 🏦 عسکه (سلف استاندارد سکه مرکزی — عسکه2): از همون JSON رهاورد intrinsic-values
-#    (کلید commodity_contracts، اسلاگ «عسکه2») مثل بقیه‌ی دارایی‌ها خونده می‌شه.
-#    روز بعد از سررسید (۱۹ آذر ۱۴۰۵) خودکار از دارایی‌ها و گزارش حذف می‌شه (بدون دست‌کاری کد).
-# ════════════════════════════════════════════════════════════════
-
-ESKEH_SLUG = "عسکه2"
-ESKEH_GUARANTEE_PRICE = 252_000_000      # تومان — تضمین خرید بانک مرکزی در سررسید
-ESKEH_MATURITY_JALALI = (1405, 9, 18)    # سررسید: ۱۸ آذر ۱۴۰۵
-ESKEH_FEE = 0.00145                      # کارمزد خرید + فروش روی هم
-ESKEH_RIAL_SCALE = 1000                  # close_price رهاورد (مثلاً 2,540,060) × 1000 = ریال هم‌مقیاس بقیه‌ی سکه‌ها (÷۱۰ = تومان: 254,006,000)
-
-
-def eskeh_days_to_maturity(now=None):
-    """روزهای باقی‌مانده تا سررسید عسکه (امروز حساب نمی‌شه). صفر/منفی یعنی سررسید گذشته."""
-    import pytz
-    from datetime import datetime
-    from persiantools.jdatetime import JalaliDate
-    now = now or datetime.now(pytz.timezone("Asia/Tehran"))
-    return (JalaliDate(*ESKEH_MATURITY_JALALI).to_gregorian() - now.date()).days
-
-
-# تا روز سررسید (۱۸ آذر) فعاله؛ از ۱۹ آذر False می‌شه و عسکه از ASSET_ORDER/PRICING_FACTORS/گزارش می‌ره
-ESKEH_ACTIVE = eskeh_days_to_maturity() >= 0
-
-
-def eskeh_floor_return(price_toman):
-    """حداقل بازده تا سررسید بعد از کارمزد، به‌صورت کسری (۰.۰۴۸ = ۴.۸٪).
-    عسکه مثل آپشن پوته‌ست: کف تضمینی ۲۵۲ م، و اگه امامی بالاتر بره قیمت بازار بیشتر می‌ده."""
-    return ESKEH_GUARANTEE_PRICE / price_toman * (1 - ESKEH_FEE) - 1
-
-
-ESKEH_ANNUALIZE_COMPOUND = True   # True: بازده مؤثر سالانه (مرکب) | False: بازده ساده‌ی خطی (r × 365/d)
-ESKEH_ANNUALIZE_MIN_DAYS = 7      # کمتر از این تعداد روز تا سررسید، سالانه‌سازی بی‌معنی (اعداد نجومی) → نمایش داده نمی‌شه
-
-
-def eskeh_annualized_return(price_toman, days_left):
-    """بازده سالانه‌شده‌ی «حداقل بازده تا سررسید» (کسری؛ ۰.۵ = ۵۰٪)، یا None اگه روزهای باقی‌مانده کمتر از
-    ESKEH_ANNUALIZE_MIN_DAYS باشه. مبنای سال ۳۶۵ روز تقویمیه؛ days_left همون eskeh_days_to_maturity() است.
-    این «حداقل» سالانه‌شده‌ست (کف تضمینی)، نه پیش‌بینی بازده."""
-    if days_left is None or days_left < ESKEH_ANNUALIZE_MIN_DAYS:
-        return None
-    r = eskeh_floor_return(price_toman)
-    if ESKEH_ANNUALIZE_COMPOUND:
-        return (1 + r) ** (365 / days_left) - 1
-    return r * 365 / days_left
-
-# ════════════════════════════════════════════════════════════════
 # 📝 دارایی‌های داخلی هر کالا (ترتیب = ترتیب ایندکس در calculate_values)
 # ════════════════════════════════════════════════════════════════
 
@@ -368,7 +317,7 @@ ASSET_ORDER = {
         "نیم-سکه",
         "ربع-سکه",
         "سکه-1-گرمی",
-    ] + ([ESKEH_SLUG] if ESKEH_ACTIVE else []),   
+    ],
     'silver': [
         "شمش-نقره",
         "نقره-گرمی-999",
@@ -395,7 +344,7 @@ PRICING_FACTORS = {
         {'purity': 0.9,   'weight': 4.0665,  'scale': 10},    # نیم-سکه
         {'purity': 0.9,   'weight': 2.03225, 'scale': 10},    # ربع-سکه
         {'purity': 0.9,   'weight': 1,       'scale': 10},    # سکه-1-گرمی
-    ] + ([{'purity': 0.9, 'weight': 8.133, 'scale': 10}] if ESKEH_ACTIVE else []),  # عسکه2 (هم‌ضریب امامی؛ حباب‌ش نمایش داده نمی‌شه)
+    ],
     'silver': [
         {'purity': 0.999, 'weight': 1, 'scale': 10},  # شمش-نقره
         {'purity': 0.999, 'weight': 1, 'scale': 10},  # نقره-گرمی-999
