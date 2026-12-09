@@ -17,7 +17,7 @@ DOLLAR_HIGH =295_000
 DOLLAR_LOW = 290_000
 # --- طلا ---
 SHAMS_HIGH = 35_000_000
-SHAMS_LOW = 33_500_000
+SHAMS_LOW = 34_000_000
 
 GOLD_HIGH = 3800
 GOLD_LOW = 3700
@@ -36,7 +36,7 @@ FUND_PRICE_ALERTS = {
 }
 
 # --- هشدار قیمتی عسکه (
-ESKEH_PRICE_ALERT = {"high": 2_570_000, "low": 2_520_000}
+ESKEH_PRICE_ALERT = {"high": 2_580_000, "low": 2_520_000}
 
 # ── 📦 صندوقی که الان نگه‌داری می‌کنی ──
 # نماد صندوقی که الان در هر کالا نگه‌داری می‌شود. None یعنی فعلاً پوزیشنی
