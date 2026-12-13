@@ -16,8 +16,8 @@ def is_force_run():
 DOLLAR_HIGH = 295_000
 DOLLAR_LOW = 290_000
 # --- طلا ---
-SHAMS_HIGH = 35_000_000
-SHAMS_LOW = 33_500_000
+SHAMS_HIGH = 34_000_000
+SHAMS_LOW = 33_000_000
 
 GOLD_HIGH = 3800
 GOLD_LOW = 3700
@@ -32,7 +32,7 @@ SILVER_LOW = 40
 # --- هشدار قیمتی نمادهای صندوق 
 
 FUND_PRICE_ALERTS = {
-    "عیار": {"high": 720_000, "low": 690_000},
+    "عیار": {"high": 690_000, "low": 678_000},
 }
 
 # ── 📦 صندوقی که الان نگه‌داری می‌کنی ──
