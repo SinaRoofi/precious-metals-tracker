@@ -63,6 +63,7 @@ from config import (
     SWITCH_TOP_N,
 )
 from utils.sheets_storage import read_from_sheets
+from utils import sheets_storage
 from utils.data_processor import weighted_mean
 from utils import gist_store
 
@@ -225,60 +226,99 @@ def _default_alert_status():
 # ════════════════════════════════════════════════════════════════
 
 
-def get_alert_status():
-    """دریافت وضعیت هشدارها از Gist (با retry، از utils/gist_store).
+_LAST_SAVED = {"status": None}  # آخرین وضعیتی که «همین پروسه» ذخیره کرده (تازه‌ترین منبع، حتی اگه Gist هنوز قدیمی بخونه)
 
-    خروجی None یعنی «نتونستیم وضعیت واقعی رو بخونیم» (خطای شبکه/HTTP، بدون کش):
-    caller باید هشدارها رو این ران رد کنه. برگردوندن وضعیتِ پیش‌فرض (همه normal) در این حالت
-    باعث ارسال دوباره‌ی همه‌ی هشدارهای فعال و بازنویسی Gist با وضعیت ریست‌شده می‌شد.
-    """
+
+def _rev(d):
+    try:
+        return int(d.get("_rev", 0))
+    except (AttributeError, TypeError, ValueError):
+        return 0
+
+
+def get_alert_status():
+    """وضعیت هشدارها رو از «سه منبع» می‌خونه و تازه‌ترین (بیشترین _rev) رو برمی‌گردونه: حافظه‌ی همین پروسه
+    (گیست‌شده‌ی ران قبلیِ همین اجرا، مثلاً طلا → نقره)، Gist، و تب State تو Google Sheets.
+    (قبلاً فقط Gist بود؛ اگه نوشتنش شکست می‌خورد یا خوندنش قدیمی بود، همون هشدار هر دقیقه دوباره می‌رفت.)
+
+    خروجی None یعنی «نتونستیم وضعیت واقعی رو بخونیم»: هیچ منبعی داده نداشت و حداقل یکی خطا داد
+    (caller هشدارهای این ران رو رد می‌کنه). وضعیت پیش‌فرض (همه normal) فقط وقتی برمی‌گرده که همه‌ی منابع بدون خطا خالی باشن
+    (اولین استفاده)؛ وگرنه همه‌ی هشدارهای فعال دوباره می‌رفتن."""
     global ALERT_STATUS_CACHE
 
     if is_force_run() and "alert_status" in _FORCE_RUN_SAVED:
         return copy.deepcopy(ALERT_STATUS_CACHE)
 
-    if not gist_store.is_configured():
+    candidates = []   # (rev, اولویت، منبع، داده) — اولویت: memory 3 > gist 2 > sheets 1
+    errored = []
+    mem = _LAST_SAVED["status"]
+    if mem is not None:
+        candidates.append((_rev(mem), 3, "memory", copy.deepcopy(mem)))
+
+    if gist_store.is_configured():
+        data, state = gist_store.read_json(ALERT_STATUS_FILE, "خواندن alert_status")
+        if state == "ok" and isinstance(data, dict):
+            candidates.append((_rev(data), 2, "gist", data))
+        elif state != "missing":
+            errored.append(f"gist:{state}")
+    else:
         logger.warning("GIST_ID یا GIST_TOKEN تنظیم نشده است")
-        return ALERT_STATUS_CACHE or _default_alert_status()
 
-    status, state = gist_store.read_json(ALERT_STATUS_FILE, "خواندن alert_status")
+    data, state = sheets_storage.read_state_json("alert_status")
+    if state == "ok" and isinstance(data, dict):
+        candidates.append((_rev(data), 1, "sheets", data))
+    elif state == "error":
+        errored.append("sheets")
 
-    if state == "ok" and isinstance(status, dict):
+    if candidates:
+        rev, _, source, status = max(candidates, key=lambda c: (c[0], c[1]))
+        logger.info(f"📥 alert_status خونده شد: rev={rev} از {source}")
+        if errored:
+            logger.warning(f"⚠️ بعضی منابع وضعیت خونده نشدن: {errored}")
         for key in _default_alert_status():
             status.setdefault(key, "normal")
         ALERT_STATUS_CACHE = status
         return status
 
-    if state == "missing":
-        # گیست هست ولی فایل وضعیت هنوز ساخته نشده (اولین استفاده) → وضعیت پیش‌فرض واقعیه
-        default = _default_alert_status()
-        ALERT_STATUS_CACHE = default
-        return default
+    if errored:
+        logger.error(f"خواندن alert_status ناموفق بود ({errored})")
+        if ALERT_STATUS_CACHE:
+            logger.info("استفاده از کش محلی")
+            return ALERT_STATUS_CACHE
+        return None
 
-    logger.error(f"خواندن alert_status ناموفق بود (state={state})")
-    if ALERT_STATUS_CACHE:
-        logger.info("استفاده از کش محلی")
-        return ALERT_STATUS_CACHE
-    return None
+    # هیچ منبعی داده نداشت و هیچ‌کدوم خطا نداد → اولین استفاده؛ وضعیت پیش‌فرض واقعیه
+    default = _default_alert_status()
+    ALERT_STATUS_CACHE = default
+    return default
 
 
 def save_alert_status(status):
-    """ذخیره وضعیت هشدارها در Gist"""
+    """وضعیت هشدارها رو با یک شماره‌ی نسخه‌ی افزایشی (_rev) هم تو Gist و هم تو تب State (Google Sheets) می‌نویسه.
+    موفقیت یکی از دو تا کافیه (ران بعدی تازه‌ترین رو برمی‌داره)؛ شکست هر دو ERROR می‌شه."""
     global ALERT_STATUS_CACHE
 
     if is_force_run():
         ALERT_STATUS_CACHE = copy.deepcopy(status)
         _FORCE_RUN_SAVED.add("alert_status")
-        logger.warning("🧪 FORCE_RUN: alert_status تو Gist ذخیره نشد (فقط تو حافظه‌ی این اجرا)")
+        logger.warning("🧪 FORCE_RUN: alert_status تو Gist/Sheets ذخیره نشد (فقط تو حافظه‌ی این اجرا)")
         return
 
-    if not gist_store.is_configured():
-        return
+    mem = _LAST_SAVED["status"]
+    status["_rev"] = max(_rev(status), _rev(mem) if mem else 0) + 1
+    status["_saved_at"] = datetime.now(pytz.timezone(TIMEZONE)).strftime("%Y-%m-%d %H:%M:%S")
 
-    if gist_store.write_json(ALERT_STATUS_FILE, status, "ذخیره alert_status"):
+    ok_gist = gist_store.is_configured() and gist_store.write_json(ALERT_STATUS_FILE, status, "ذخیره alert_status")
+    ok_sheets = sheets_storage.write_state_json("alert_status", status)
+
+    if ok_gist or ok_sheets:
         ALERT_STATUS_CACHE = status
+        _LAST_SAVED["status"] = copy.deepcopy(status)
+        if not (ok_gist and ok_sheets):
+            logger.warning(f"⚠️ alert_status فقط تو {'Gist' if ok_gist else 'Google Sheets'} ذخیره شد (rev={status['_rev']}) "
+                           f"— {'Sheets' if ok_gist else 'Gist'} ناموفق بود")
     else:
-        logger.error("ذخیره alert_status ناموفق بود — هشدارهای تکراری محتمله")
+        logger.error("❌ ذخیره alert_status هم تو Gist هم تو Google Sheets ناموفق بود — هشدارهای تکراری محتمله")
 
 
 # ════════════════════════════════════════════════════════════════
