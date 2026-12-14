@@ -657,3 +657,51 @@ def load_daily_closes(commodity):
     except Exception as e:
         logger.warning(f"⚠️ [{commodity}] خواندن تاریخچه‌ی روزانه شکست خورد ({e}) — از تب اصلی خونده می‌شه")
     return _daily_closes_from_raw(commodity)
+
+
+# ════════════════════════════════════════════════════════════════
+# 🗂️ ذخیره‌گاه کوچک وضعیت (تب «State») — نسخه‌ی پشتیبان وضعیت هشدارها
+# ════════════════════════════════════════════════════════════════
+# وضعیت هشدارها اصلی تو Gist ذخیره می‌شه. اگه نوشتنش شکست بخوره، وضعیت «ارسال‌شده» ذخیره نمی‌شه و همون هشدار هر دقیقه
+# دوباره می‌ره (اسپم). برای همین یک کپی دوم تو یک سلول این تب نگه‌داری می‌شه (دامنه‌ی خرابی مستقل از GitHub).
+
+STATE_SHEET_NAME = "State"
+_STATE_CELLS = {"alert_status": "A1"}   # هر کلید یک سلول؛ کلید جدید = سلول جدید
+_STATE_CELL_LIMIT = 45_000              # حد گوگل ۵۰٬۰۰۰ کاراکتر برای هر سلوله
+
+
+@_locked
+def read_state_json(name):
+    """Returns: (data, state) — state: "ok" | "missing" (سلول خالی/تب جدید) | "error" (خواندن/پارس ناموفق)"""
+    try:
+        service = get_sheets_service()
+        _ensure_sheet_tab(service, STATE_SHEET_NAME)
+        got = service.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"{STATE_SHEET_NAME}!{_STATE_CELLS[name]}",
+        ).execute(num_retries=3).get('values')
+        if not got or not got[0] or not str(got[0][0]).strip():
+            return None, "missing"
+        return json.loads(got[0][0]), "ok"
+    except Exception as e:
+        logger.warning(f"⚠️ خواندن وضعیت «{name}» از تب {STATE_SHEET_NAME} ناموفق: {type(e).__name__}: {e}")
+        return None, "error"
+
+
+@_locked
+def write_state_json(name, data):
+    """وضعیت رو تو سلول تب State می‌نویسه. True = موفق."""
+    try:
+        text = json.dumps(data, ensure_ascii=False)
+        if len(text) > _STATE_CELL_LIMIT:
+            logger.error(f"❌ وضعیت «{name}» ({len(text)} کاراکتر) از حد یک سلول بزرگ‌تره — تو {STATE_SHEET_NAME} ذخیره نشد")
+            return False
+        service = get_sheets_service()
+        _ensure_sheet_tab(service, STATE_SHEET_NAME)
+        service.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID, range=f"{STATE_SHEET_NAME}!{_STATE_CELLS[name]}",
+            valueInputOption='RAW', body={'values': [[text]]},
+        ).execute(num_retries=3)
+        return True
+    except Exception as e:
+        logger.warning(f"⚠️ نوشتن وضعیت «{name}» تو تب {STATE_SHEET_NAME} ناموفق: {type(e).__name__}: {e}")
+        return False
