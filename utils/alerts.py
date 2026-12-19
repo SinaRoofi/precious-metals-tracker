@@ -30,9 +30,6 @@ from config import (
     HARD_SIGNAL_PERSIST_RUNS,
     HARD_SIGNAL_COOLDOWN_MIN,
     FUND_PRICE_ALERTS,
-    ALERT_STATUS_FILE,
-    SARANE_KHARID_BASELINE_FILE,
-    SARANE_FOROSH_BASELINE_FILE,
     ALERT_CHANNEL_HANDLE,
     REQUEST_TIMEOUT,
     TIMEZONE,
@@ -63,12 +60,11 @@ from config import (
     SWITCH_TOP_N,
 )
 from utils.sheets_storage import read_from_sheets
-from utils import sheets_storage
 from utils.data_processor import weighted_mean
-from utils import gist_store
+from utils import state_store
 
 
-# ✅ کش محلی store‌های baseline (سرانه خرید/فروش) برای جلوگیری از reset در صورت خطای Gist
+# ✅ کش محلی store‌های baseline (سرانه خرید/فروش) برای جلوگیری از reset در صورت خطای ذخیره‌گاه وضعیت
 _BASELINE_CACHE = {"kharid_baseline": None, "forosh_baseline": None}
 
 # هشدار «نوسان نسبت به ران قبل» (دلار/اونس) فقط وقتی معتبره که ردیف قبلی مال همین روز و نزدیک باشه.
@@ -86,11 +82,11 @@ THRESHOLDS = {
                "shams_high": SILVER_SHAMS_HIGH, "shams_low": SILVER_SHAMS_LOW},
 }
 
-# ✅ کش محلی برای جلوگیری از reset در صورت خطای Gist
+# ✅ کش محلی برای جلوگیری از reset در صورت خطای ذخیره‌گاه وضعیت
 ALERT_STATUS_CACHE = None
 
-# FORCE_RUN: چیزی تو Gist نوشته نمی‌شه، ولی مقدارِ «ذخیره‌شده» تو حافظه می‌مونه و getter ها همون رو
-# برمی‌گردونن تا چک‌های پشت‌سرهمِ همین ران مثل ران عادی (که بین‌شون Gist رو دوباره می‌خونه) رفتار کنن.
+# FORCE_RUN: چیزی تو ذخیره‌گاه وضعیت نوشته نمی‌شه، ولی مقدارِ «ذخیره‌شده» تو حافظه می‌مونه و getter ها همون رو
+# برمی‌گردونن تا چک‌های پشت‌سرهمِ همین ران مثل ران عادی (که بین‌شون ذخیره‌گاه وضعیت رو دوباره می‌خونه) رفتار کنن.
 _FORCE_RUN_SAVED = set()
 
 
@@ -222,11 +218,12 @@ def _default_alert_status():
 
 
 # ════════════════════════════════════════════════════════════════
-# مدیریت Gist
+# مدیریت ذخیره‌گاه وضعیت
 # ════════════════════════════════════════════════════════════════
 
 
-_LAST_SAVED = {"status": None}  # آخرین وضعیتی که «همین پروسه» ذخیره کرده (تازه‌ترین منبع، حتی اگه Gist هنوز قدیمی بخونه)
+_LAST_SAVED = {"status": None}  # آخرین وضعیتی که «همین پروسه» ذخیره کرده (برای محاسبه‌ی _rev)
+_PROCESS_STATUS = {"status": None}  # وضعیت نهایی بعد از اولین کالای همین اجرا: کالای بعدی (نقره) بدون خواندن از راه دور ازش استفاده می‌کنه
 
 
 def _rev(d):
@@ -237,88 +234,59 @@ def _rev(d):
 
 
 def get_alert_status():
-    """وضعیت هشدارها رو از «سه منبع» می‌خونه و تازه‌ترین (بیشترین _rev) رو برمی‌گردونه: حافظه‌ی همین پروسه
-    (گیست‌شده‌ی ران قبلیِ همین اجرا، مثلاً طلا → نقره)، Gist، و تب State تو Google Sheets.
-    (قبلاً فقط Gist بود؛ اگه نوشتنش شکست می‌خورد یا خوندنش قدیمی بود، همون هشدار هر دقیقه دوباره می‌رفت.)
+    """وضعیت هشدارها رو از تب State تو Google Sheets می‌خونه (کپی همین اجرا اگه کالای قبلی خونده باشه).
 
-    خروجی None یعنی «نتونستیم وضعیت واقعی رو بخونیم»: هیچ منبعی داده نداشت و حداقل یکی خطا داد
-    (caller هشدارهای این ران رو رد می‌کنه). وضعیت پیش‌فرض (همه normal) فقط وقتی برمی‌گرده که همه‌ی منابع بدون خطا خالی باشن
-    (اولین استفاده)؛ وگرنه همه‌ی هشدارهای فعال دوباره می‌رفتن."""
+    خروجی None یعنی «نتونستیم وضعیت واقعی رو بخونیم» (خطای Sheets، بدون کش): caller هشدارهای این ران رو رد می‌کنه.
+    برگردوندن وضعیتِ پیش‌فرض (همه normal) تو این حالت باعث ارسال دوباره‌ی همه‌ی هشدارهای فعال می‌شد.
+    وضعیت پیش‌فرض فقط وقتی برمی‌گرده که واقعاً هیچ‌جا ذخیره نشده (اولین استفاده)."""
     global ALERT_STATUS_CACHE
 
     if is_force_run() and "alert_status" in _FORCE_RUN_SAVED:
         return copy.deepcopy(ALERT_STATUS_CACHE)
+    if _PROCESS_STATUS["status"] is not None:
+        # فقط همین پروسه می‌نویسه (concurrency=۱) → کپی درون‌پروسه تازه‌ترین منبعه؛ دوباره خوندن لازم نیست
+        return copy.deepcopy(_PROCESS_STATUS["status"])
 
-    candidates = []   # (rev, اولویت، منبع، داده) — اولویت: memory 3 > gist 2 > sheets 1
-    errored = []
-    mem = _LAST_SAVED["status"]
-    if mem is not None:
-        candidates.append((_rev(mem), 3, "memory", copy.deepcopy(mem)))
+    status, state, source = state_store.read("alert_status", "alert_status")
 
-    if gist_store.is_configured():
-        data, state = gist_store.read_json(ALERT_STATUS_FILE, "خواندن alert_status")
-        if state == "ok" and isinstance(data, dict):
-            candidates.append((_rev(data), 2, "gist", data))
-        elif state != "missing":
-            errored.append(f"gist:{state}")
-    else:
-        logger.warning("GIST_ID یا GIST_TOKEN تنظیم نشده است")
-
-    data, state = sheets_storage.read_state_json("alert_status")
-    if state == "ok" and isinstance(data, dict):
-        candidates.append((_rev(data), 1, "sheets", data))
-    elif state == "error":
-        errored.append("sheets")
-
-    if candidates:
-        rev, _, source, status = max(candidates, key=lambda c: (c[0], c[1]))
-        logger.info(f"📥 alert_status خونده شد: rev={rev} از {source}")
-        if errored:
-            logger.warning(f"⚠️ بعضی منابع وضعیت خونده نشدن: {errored}")
+    if state == "ok" and isinstance(status, dict):
+        logger.info(f"📥 alert_status خونده شد: rev={_rev(status)} از {source}")
         for key in _default_alert_status():
             status.setdefault(key, "normal")
         ALERT_STATUS_CACHE = status
         return status
 
-    if errored:
-        logger.error(f"خواندن alert_status ناموفق بود ({errored})")
-        if ALERT_STATUS_CACHE:
-            logger.info("استفاده از کش محلی")
-            return ALERT_STATUS_CACHE
-        return None
+    if state == "missing":
+        default = _default_alert_status()
+        ALERT_STATUS_CACHE = default
+        return default
 
-    # هیچ منبعی داده نداشت و هیچ‌کدوم خطا نداد → اولین استفاده؛ وضعیت پیش‌فرض واقعیه
-    default = _default_alert_status()
-    ALERT_STATUS_CACHE = default
-    return default
+    logger.error(f"خواندن alert_status ناموفق بود (state={state})")
+    if ALERT_STATUS_CACHE:
+        logger.info("استفاده از کش محلی")
+        return ALERT_STATUS_CACHE
+    return None
 
 
 def save_alert_status(status):
-    """وضعیت هشدارها رو با یک شماره‌ی نسخه‌ی افزایشی (_rev) هم تو Gist و هم تو تب State (Google Sheets) می‌نویسه.
-    موفقیت یکی از دو تا کافیه (ران بعدی تازه‌ترین رو برمی‌داره)؛ شکست هر دو ERROR می‌شه."""
+    """وضعیت هشدارها رو (با شماره‌ی نسخه‌ی افزایشی _rev برای عیب‌یابی) تو تب State تو Google Sheets می‌نویسه."""
     global ALERT_STATUS_CACHE
 
     if is_force_run():
         ALERT_STATUS_CACHE = copy.deepcopy(status)
         _FORCE_RUN_SAVED.add("alert_status")
-        logger.warning("🧪 FORCE_RUN: alert_status تو Gist/Sheets ذخیره نشد (فقط تو حافظه‌ی این اجرا)")
+        logger.warning("🧪 FORCE_RUN: alert_status ذخیره نشد (فقط تو حافظه‌ی این اجرا)")
         return
 
     mem = _LAST_SAVED["status"]
     status["_rev"] = max(_rev(status), _rev(mem) if mem else 0) + 1
     status["_saved_at"] = datetime.now(pytz.timezone(TIMEZONE)).strftime("%Y-%m-%d %H:%M:%S")
 
-    ok_gist = gist_store.is_configured() and gist_store.write_json(ALERT_STATUS_FILE, status, "ذخیره alert_status")
-    ok_sheets = sheets_storage.write_state_json("alert_status", status)
-
-    if ok_gist or ok_sheets:
+    if state_store.write("alert_status", status, "alert_status"):
         ALERT_STATUS_CACHE = status
         _LAST_SAVED["status"] = copy.deepcopy(status)
-        if not (ok_gist and ok_sheets):
-            logger.warning(f"⚠️ alert_status فقط تو {'Gist' if ok_gist else 'Google Sheets'} ذخیره شد (rev={status['_rev']}) "
-                           f"— {'Sheets' if ok_gist else 'Gist'} ناموفق بود")
     else:
-        logger.error("❌ ذخیره alert_status هم تو Gist هم تو Google Sheets ناموفق بود — هشدارهای تکراری محتمله")
+        logger.error("ذخیره alert_status ناموفق بود — هشدارهای تکراری محتمله")
 
 
 # ════════════════════════════════════════════════════════════════
@@ -427,22 +395,24 @@ def _default_sarane_forosh_baseline_store():
     return {c: {"date": None, "baseline": None} for c in ("gold", "silver")}
 
 
-def _get_baseline_store(cache_key, filename, label, default_fn):
-    """خواندن یک store‌ی baseline از Gist (فایل جدا، مستقل از alert_status.json) با fallback به کش محلی.
-    (قبلاً این منطق برای سرانه خرید و فروش دو بار کپی شده بود.)"""
+_BASELINE_LOADED = set()   # کلیدهایی که تو همین پروسه یک‌بار از منبع خونده شدن (baseline فقط روزی یک‌بار عوض می‌شه)
+
+
+def _get_baseline_store(cache_key, store_name, label, default_fn):
+    """خواندن یک store‌ی baseline (تب State تو Sheets، از utils/state_store) با کش داخل همین اجرا: قبلاً هر ران
+    ۸ بار (هر کالا × هر مصرف‌کننده) از ذخیره‌گاه وضعیت خونده می‌شد؛ حالا هر کلید حداکثر یک‌بار."""
     if is_force_run() and cache_key in _FORCE_RUN_SAVED:
         return copy.deepcopy(_BASELINE_CACHE[cache_key])
+    if cache_key in _BASELINE_LOADED and _BASELINE_CACHE[cache_key] is not None:
+        return _BASELINE_CACHE[cache_key]
 
-    if not gist_store.is_configured():
-        logger.warning("GIST_ID یا GIST_TOKEN تنظیم نشده است")
-        return _BASELINE_CACHE[cache_key] or default_fn()
-
-    store, state = gist_store.read_json(filename, f"خواندن {label}")
+    store, state, _ = state_store.read(store_name, label)
 
     if state == "ok" and isinstance(store, dict):
         for key in default_fn():
             store.setdefault(key, {"date": None, "baseline": None})
         _BASELINE_CACHE[cache_key] = store
+        _BASELINE_LOADED.add(cache_key)
         return store
 
     if state != "missing":
@@ -453,34 +423,33 @@ def _get_baseline_store(cache_key, filename, label, default_fn):
 
     default = default_fn()
     _BASELINE_CACHE[cache_key] = default
+    _BASELINE_LOADED.add(cache_key)
     return default
 
 
-def _save_baseline_store(cache_key, filename, label, store):
+def _save_baseline_store(cache_key, store_name, label, store):
     if is_force_run():
         _BASELINE_CACHE[cache_key] = copy.deepcopy(store)
         _FORCE_RUN_SAVED.add(cache_key)
-        logger.warning(f"🧪 FORCE_RUN: {label} تو Gist ذخیره نشد (فقط تو حافظه‌ی این اجرا)")
+        logger.warning(f"🧪 FORCE_RUN: {label} ذخیره نشد (فقط تو حافظه‌ی این اجرا)")
         return
 
-    if not gist_store.is_configured():
-        return
-
-    if gist_store.write_json(filename, store, f"ذخیره {label}"):
+    if state_store.write(store_name, store, label):
         _BASELINE_CACHE[cache_key] = store
+        _BASELINE_LOADED.add(cache_key)
     else:
         logger.error(f"ذخیره {label} ناموفق بود")
 
 
 def get_sarane_kharid_baseline_store():
-    """baseline سرانه خرید از Gist (فایل SARANE_KHARID_BASELINE_FILE)."""
-    return _get_baseline_store("kharid_baseline", SARANE_KHARID_BASELINE_FILE,
+    """baseline سرانه خرید از ذخیره‌گاه وضعیت (فایل SARANE_KHARID_BASELINE_FILE)."""
+    return _get_baseline_store("kharid_baseline", "sarane_kharid_baseline",
                                "sarane_kharid_baseline", _default_sarane_kharid_baseline_store)
 
 
 def save_sarane_kharid_baseline_store(store):
-    """ذخیره‌ی store در Gist — فایل جدا از alert_status.json."""
-    _save_baseline_store("kharid_baseline", SARANE_KHARID_BASELINE_FILE, "sarane_kharid_baseline", store)
+    """ذخیره‌ی store در ذخیره‌گاه وضعیت — فایل جدا از alert_status.json."""
+    _save_baseline_store("kharid_baseline", "sarane_kharid_baseline", "sarane_kharid_baseline", store)
 
 
 def get_sarane_kharid_baseline(commodity):
@@ -489,8 +458,8 @@ def get_sarane_kharid_baseline(commodity):
     (یعنی به‌جز امروز) را برمی‌گرداند.
 
     محاسبه‌ی سنگین (خواندن کل تاریخچه‌ی Sheets) فقط یک‌بار در روز انجام می‌شود:
-    نتیجه با تاریخ امروز در Gist ذخیره می‌شود، و تا وقتی تاریخ ذخیره‌شده هنوز
-    امروز است، هر بار (حتی هر ۱ دقیقه) فقط همون مقدار ذخیره‌شده از Gist خونده
+    نتیجه با تاریخ امروز در ذخیره‌گاه وضعیت ذخیره می‌شود، و تا وقتی تاریخ ذخیره‌شده هنوز
+    امروز است، هر بار (حتی هر ۱ دقیقه) فقط همون مقدار ذخیره‌شده از ذخیره‌گاه وضعیت خونده
     می‌شود — نه کل شیت. اولین ران هر روز (که تاریخ ذخیره‌شده قدیمی/خالی است)
     محاسبه را دوباره انجام می‌دهد و baseline جدید را برای بقیه‌ی همون روز ذخیره
     می‌کند.
@@ -518,7 +487,7 @@ def get_sarane_kharid_baseline(commodity):
 
 
 def _compute_sarane_kharid_baseline(commodity, today):
-    """محاسبه‌ی واقعی میانگین (بدون کش/Gist) — یک‌بار در روز از get_sarane_kharid_baseline صدا زده می‌شود."""
+    """محاسبه‌ی واقعی میانگین (بدون کش/ذخیره‌گاه وضعیت) — یک‌بار در روز از get_sarane_kharid_baseline صدا زده می‌شود."""
     try:
         rows = read_from_sheets(commodity)
         if not rows:
@@ -561,7 +530,7 @@ def _compute_sarane_kharid_baseline(commodity, today):
 
 # ════════════════════════════════════════════════════════════════
 # میانگین چند روزه‌ی سرانه فروش (برای خط «سرانه فروش» در کپشن)
-# دقیقاً هم‌الگوی بلوک سرانه خرید بالا — فایل Gist جدا (SARANE_FOROSH_BASELINE_FILE)
+# دقیقاً هم‌الگوی بلوک سرانه خرید بالا — فایل ذخیره‌گاه وضعیت جدا (SARANE_FOROSH_BASELINE_FILE)
 # و کش محلی جدا، تا به baseline سرانه خرید (که هشدار جهش ازش استفاده می‌کنه) دست نخوره.
 #
 # ⚠️ نکته‌ی علامت: main.py مقدار سرانه فروش رو با علامت منفی تو شیت ذخیره می‌کنه
@@ -574,20 +543,20 @@ def _compute_sarane_kharid_baseline(commodity, today):
 
 
 def get_sarane_forosh_baseline_store():
-    """baseline سرانه فروش از Gist (فایل SARANE_FOROSH_BASELINE_FILE)."""
-    return _get_baseline_store("forosh_baseline", SARANE_FOROSH_BASELINE_FILE,
+    """baseline سرانه فروش از ذخیره‌گاه وضعیت (فایل SARANE_FOROSH_BASELINE_FILE)."""
+    return _get_baseline_store("forosh_baseline", "sarane_forosh_baseline",
                                "sarane_forosh_baseline", _default_sarane_forosh_baseline_store)
 
 
 def save_sarane_forosh_baseline_store(store):
-    """ذخیره‌ی store در فایل Gist جدای SARANE_FOROSH_BASELINE_FILE (با اولین PATCH موفق خودکار ساخته می‌شه)."""
-    _save_baseline_store("forosh_baseline", SARANE_FOROSH_BASELINE_FILE, "sarane_forosh_baseline", store)
+    """ذخیره‌ی store در فایل ذخیره‌گاه وضعیت جدای SARANE_FOROSH_BASELINE_FILE (با اولین PATCH موفق خودکار ساخته می‌شه)."""
+    _save_baseline_store("forosh_baseline", "sarane_forosh_baseline", "sarane_forosh_baseline", store)
 
 
 def get_sarane_forosh_baseline(commodity):
     """
     میانگین وزنی «سرانه فروش» بازار (به‌صورت مثبت) روی آخرین SARANE_KHARID_MA_DAYS روز
-    کاری «بسته» را برمی‌گرداند — مثل get_sarane_kharid_baseline، همون کش روزانه‌ی Gist.
+    کاری «بسته» را برمی‌گرداند — مثل get_sarane_kharid_baseline، همون کش روزانه‌ی ذخیره‌گاه وضعیت.
 
     Returns:
         float | None — None یعنی هنوز baseline معتبری محاسبه نشده.
@@ -611,7 +580,7 @@ def get_sarane_forosh_baseline(commodity):
 
 
 def _compute_sarane_forosh_baseline(commodity, today):
-    """محاسبه‌ی واقعی میانگین (بدون کش/Gist) — یک‌بار در روز از get_sarane_forosh_baseline صدا زده می‌شود."""
+    """محاسبه‌ی واقعی میانگین (بدون کش/ذخیره‌گاه وضعیت) — یک‌بار در روز از get_sarane_forosh_baseline صدا زده می‌شود."""
     try:
         rows = read_from_sheets(commodity)
         if not rows:
@@ -673,7 +642,7 @@ def check_sarane_kharid_spike_alert(
             f"⚠️ [{commodity}] بررسی جهش سرانه خرید رد شد — baseline نامعتبر است "
             f"(baseline={baseline}). فعلی: {current_sarane_kharid:,.2f}. "
             f"ممکن است تاریخچه‌ی کافی (حداقل {SARANE_KHARID_MA_MIN_DAYS} روز) در Sheets نباشد، "
-            f"یا خواندن Gist/Sheets خطا داده باشد — لاگ‌های بالاتر را چک کن."
+            f"یا خواندن Sheets خطا داده باشد — لاگ‌های بالاتر را چک کن."
         )
         return False
 
@@ -742,7 +711,7 @@ def check_sarane_forosh_spike_alert(
             f"⚠️ [{commodity}] بررسی جهش سرانه فروش رد شد — baseline نامعتبر است "
             f"(baseline={baseline}). فعلی: {current_sarane_forosh:,.2f}. "
             f"ممکن است تاریخچه‌ی کافی (حداقل {SARANE_KHARID_MA_MIN_DAYS} روز) در Sheets نباشد، "
-            f"یا خواندن Gist/Sheets خطا داده باشد — لاگ‌های بالاتر را چک کن."
+            f"یا خواندن Sheets خطا داده باشد — لاگ‌های بالاتر را چک کن."
         )
         return False
 
@@ -1293,7 +1262,7 @@ def check_and_send_alerts(
     funds_open=True,
 ):
     """
-    بررسی و ارسال همه‌ی هشدارهای یک کالا + ذخیره‌ی وضعیت در Gist.
+    بررسی و ارسال همه‌ی هشدارهای یک کالا + ذخیره‌ی وضعیت در ذخیره‌گاه وضعیت.
 
     ذخیره‌ی وضعیت تو finally انجام می‌شه: اگه وسط کار (بعد از ارسال بعضی پیام‌ها) exception بیاد،
     تغییراتی که درجا روی status اعمال شده هم ذخیره می‌شه تا ران بعدی همون هشدار رو دوباره نفرسته.
@@ -1303,7 +1272,7 @@ def check_and_send_alerts(
 
     status = get_alert_status()
     if status is None:
-        logger.error(f"❌ [{commodity}] وضعیت هشدارها از Gist خونده نشد — هشدارهای این ران رد شد (جلوگیری از هشدار تکراری)")
+        logger.error(f"❌ [{commodity}] وضعیت هشدارها از ذخیره‌گاه وضعیت خونده نشد — هشدارهای این ران رد شد (جلوگیری از هشدار تکراری)")
         return
 
     snapshot = copy.deepcopy(status)
@@ -1318,6 +1287,7 @@ def check_and_send_alerts(
     finally:
         if dirty or (not completed and status != snapshot):
             save_alert_status(status)
+        _PROCESS_STATUS["status"] = copy.deepcopy(status)   # کالای بعدی همین اجرا از این استفاده می‌کنه
 
 
 def _check_and_send_alerts(
@@ -1942,7 +1912,7 @@ def check_day_move_alerts(bot_token, chat_id, assets, status, now):
       - صندوق (دارایی با کلید open_price): prices.open رسمی هر ران از دیتا؛ ذخیره نمی‌شه
         (فقط پله‌ی هشدار تو status["day_open"])؛ بدون open معتبر → هشدار نمی‌ره.
       - دلار و شمش: اولین قیمت معتبری که ربات اون روز می‌بینه؛ تو status["day_open"]
-        (همون Gist وضعیت هشدارها) ذخیره می‌شه.
+        (همون ذخیره‌گاه وضعیت وضعیت هشدارها) ذخیره می‌شه.
     رکوردهای روزهای قبل با عوض‌شدن روز خودکار پاک می‌شن.
 
     منطق پله (level = int(تغییر٪ / پله)، یعنی بریده به سمت صفر):
@@ -1974,7 +1944,7 @@ def check_day_move_alerts(bot_token, chat_id, assets, status, now):
 
             rec = store.get(asset["key"])
             # قیمت باز شدن برای همه (دلار، شمش، صندوق): اولین قیمت معتبری که ربات اون روز می‌بینه،
-            # تو Gist ثابت می‌مونه. open دیتای صندوق (prices.open) قابل‌اعتماد نیست
+            # تو ذخیره‌گاه وضعیت ثابت می‌مونه. open دیتای صندوق (prices.open) قابل‌اعتماد نیست
             # (گاهی ۲۰۸٬۰۰۰ و گاهی برابر قیمت فعلی برمی‌گردونه) پس استفاده نمی‌شه.
             if rec is None or not rec.get("open"):
                 if "value" in asset:
