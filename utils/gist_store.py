@@ -1,5 +1,5 @@
 # utils/gist_store.py
-"""دسترسی یکپارچه به GitHub Gist (GET/PATCH با retry).
+"""دسترسی به GitHub Gist (فقط خواندن، برای انتقال یک‌باره‌ی وضعیت‌ها به Sheets — utils/state_store.py).
 
 قبلاً همین منطق ۷ جا کپی شده بود (۶ جا تو alerts.py بدون retry، یکی تو telegram_sender.py با retry).
 حالا همه از این ماژول استفاده می‌کنن:
@@ -20,6 +20,38 @@ logger = logging.getLogger(__name__)
 
 # 403 → معمولاً secondary rate limit گیت‌هاب (نه لزوماً توکن غلط)؛ 429 → rate limit صریح؛ 5xx → مشکل موقت سرور
 TRANSIENT_STATUS_CODES = {403, 429, 500, 502, 503, 504}
+
+# سهمیه‌ی API گیت‌هاب «برای هر کاربر» (نه هر توکن/ریپو) حساب می‌شه؛ ریپوهای دیگه‌ی همون حساب هم از همین سهمیه مصرف می‌کنن.
+# بعد از خطای rate limit، تکرار فوری (retry با ۲ثانیه فاصله) بی‌فایده‌ست و خودش سهمیه می‌سوزونه؛ پس همون متد (GET/PATCH)
+# تا آخر همین اجرا دیگه صدا زده نمی‌شه و caller با وضعیت "rate_limited" سراغ نسخه‌ی پشتیبان می‌ره.
+_RATE_LIMITED_METHODS = set()
+_RATE_INFO = {"remaining": None, "limit": None, "reset": None}
+
+
+def last_rate_limit():
+    """آخرین سهمیه‌ی دیده‌شده از هدرهای گیت‌هاب: {"remaining", "limit", "reset"(epoch)} — None یعنی هنوز درخواستی نبوده."""
+    return dict(_RATE_INFO)
+
+
+def _record_rate_headers(response):
+    try:
+        h = response.headers
+        for key, hdr in (("remaining", "x-ratelimit-remaining"), ("limit", "x-ratelimit-limit"), ("reset", "x-ratelimit-reset")):
+            if h.get(hdr) is not None:
+                _RATE_INFO[key] = int(h.get(hdr))
+    except (AttributeError, TypeError, ValueError):
+        pass
+
+
+def _is_rate_limit_error(response):
+    if response.status_code not in (403, 429):
+        return False
+    try:
+        body = (response.text or "").lower()
+    except Exception:  # noqa: BLE001
+        body = ""
+    remaining = response.headers.get("x-ratelimit-remaining") if getattr(response, "headers", None) else None
+    return "rate limit" in body or remaining == "0"
 
 
 def is_configured():
@@ -47,6 +79,9 @@ def request_with_retry(method, label, json_body=None, max_retries=MAX_RETRIES, r
     """
     if not is_configured():
         return None, "no_config"
+    if method in _RATE_LIMITED_METHODS:
+        logger.info(f"⏭️ {label}: سهمیه‌ی GitHub API تموم شده بود — {method} تا آخر این اجرا دوباره تلاش نمی‌شه")
+        return None, "rate_limited"
 
     last_status = "unknown_error"
     for attempt in range(1, max_retries + 1):
@@ -57,6 +92,13 @@ def request_with_retry(method, label, json_body=None, max_retries=MAX_RETRIES, r
             else:
                 response = requests.patch(_url(), headers=_headers(), json=json_body, timeout=REQUEST_TIMEOUT)
             elapsed = time.monotonic() - start
+            _record_rate_headers(response)
+
+            if _is_rate_limit_error(response):
+                _RATE_LIMITED_METHODS.add(method)
+                logger.error(f"❌ {label}: سهمیه‌ی GitHub API تموم شد (HTTP {response.status_code}) — بدون تکرار؛ "
+                             f"{_RATE_INFO.get('remaining')} باقی‌مانده، ریست epoch={_RATE_INFO.get('reset')}")
+                return response, "rate_limited"
 
             if response.status_code == 200:
                 logger.info(f"✅ {label} موفق (تلاش {attempt}/{max_retries}, {elapsed:.1f}s)")
@@ -124,10 +166,3 @@ def read_json(filename, label):
     except (KeyError, ValueError, TypeError) as e:
         logger.error(f"❌ {label}: پارس محتوای {filename} شکست خورد: {type(e).__name__}: {e}")
         return None, "parse_error"
-
-
-def write_json(filename, data, label):
-    """یک فایل JSON رو تو Gist می‌نویسه (PATCH با retry). Returns: True اگه موفق."""
-    body = {"files": {filename: {"content": json.dumps(data, ensure_ascii=False)}}}
-    _, status = request_with_retry("PATCH", label, json_body=body)
-    return status == "ok"
