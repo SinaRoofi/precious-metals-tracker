@@ -2,7 +2,6 @@
 """ماژول ارسال داده‌های طلا/نقره به تلگرام"""
 
 import io
-import json
 import logging
 import math
 import requests
@@ -16,7 +15,7 @@ from persiantools.jdatetime import JalaliDateTime
 from PIL import Image, ImageDraw, ImageFont
 
 from config import (
-    MESSAGE_ID_FILE, is_force_run,
+    is_force_run,
     FONT_BOLD_PATH, FONT_MEDIUM_PATH, FONT_REGULAR_PATH,
     TREEMAP_WIDTH, TREEMAP_HEIGHT, TREEMAP_SCALE,
     TREEMAP_COLORSCALE, CHANNEL_HANDLE, COLOR_GOLD, COLOR_SILVER,
@@ -27,7 +26,7 @@ from config import (
 from utils.chart_creator import create_market_charts
 from utils.alerts import get_sarane_kharid_baseline, get_sarane_forosh_baseline
 from utils.sheets_storage import read_from_sheets
-from utils import gist_store
+from utils import state_store
 from utils.data_processor import weighted_mean
 
 logger = logging.getLogger(__name__)
@@ -307,7 +306,7 @@ CAPTION_ASSETS = {
 }
 
 
-# ────────────────── توابع Gist (message_id) — per-commodity ──────────────────
+# ────────────────── توابع ذخیره‌گاه وضعیت (message_id) — per-commodity ──────────────────
 
 def _empty_message_store():
     return {"gold": {"message_id": None, "message_id2": None, "date": None},
@@ -316,92 +315,53 @@ def _empty_message_store():
 
 
 def get_gist_data(commodity):
-    """دریافت message_id های یک کالا از GitHub Gist (با retry روی خطای گذرا، از utils/gist_store)
+    """دریافت message_id های یک کالا (یا "rich") از ذخیره‌گاه وضعیت (تب State تو Google Sheets).
+    (اسم تابع تاریخی است؛ دیگه ذخیره‌گاه وضعیت نیست.)
 
     Returns:
         (data, status) — data همیشه یک dict معتبره (در خطا خالی).
-        status یکی از این مقادیر، برای اینکه caller بفهمه چرا data خالیه:
-            "ok"               خواندن موفق (چه کالا توی store بوده چه نه)
-            "no_config"        GIST_ID/GIST_TOKEN ست نشده
-            "timeout"          همه‌ی تلاش‌ها تایم‌اوت شدن
-            "network_error"    همه‌ی تلاش‌ها با خطای شبکه شکست خوردن
-            "http_error:CODE"  گیت‌هاب کد غیر ۲۰۰ برگردوند (بعد از retry روی کدهای گذرا)
-            "parse_error"      کد ۲۰۰ بود ولی محتوای فایل JSON/ساختار مورد انتظار نبود
+        status: "ok" (خواندن موفق؛ حتی اگه هنوز هیچ message_id ذخیره نشده) یا "error" (نشد مطمئن شد)
     """
     empty = {"message_id": None, "message_id2": None, "date": None}
-
-    if not gist_store.is_configured():
-        logger.warning(f"⚠️ [{commodity}] GIST_ID یا GIST_TOKEN تنظیم نشده — خواندن گیست انجام نشد")
-        return empty, "no_config"
-
-    files, status = gist_store.read_files(f"[{commodity}] خواندن گیست")
-    if status != "ok":
-        return empty, status
-
-    try:
-        store = json.loads(files[MESSAGE_ID_FILE]["content"])
-    except (KeyError, ValueError, TypeError) as e:
-        logger.error(f"❌ [{commodity}] گیست کد 200 برگردوند ولی پارس محتوا شکست خورد: {type(e).__name__}: {e}")
-        return empty, "parse_error"
-
-    return store.get(commodity, empty), "ok"
+    store, state, _ = state_store.read("message_id", f"[{commodity}] message_id")
+    if state == "ok" and isinstance(store, dict):
+        return store.get(commodity, empty), "ok"
+    if state == "missing":
+        return empty, "ok"
+    return empty, "error"
 
 
 def save_gist_data(commodity, message_id, message_id2, date):
-    """ذخیره هر دو message_id واقعی یک کالا در GitHub Gist (بدون بازنویسی کالای دیگر)
+    """ذخیره‌ی message_id های واقعی یک کالا (بدون بازنویسی کالای دیگه) تو ذخیره‌گاه وضعیت (تب State تو Google Sheets).
 
-    message_id/message_id2 باید همون IDهایی باشن که خودِ تلگرام برای هر عکس برگردونده،
-    نه یک عدد فرض‌شده (مثل message_id+1) — چون این فرض تضمین‌شده نیست و باعث خطای
-    'message to edit not found' می‌شه.
+    message_id/message_id2 باید همون IDهایی باشن که خودِ تلگرام برای هر عکس برگردونده، نه عدد فرض‌شده (message_id+1).
     """
     if is_force_run():
-        # مثل alerts.save_alert_status: اجرای دستی/تست چیزی تو Gist نمی‌نویسه
-        logger.warning(f"🧪 [{commodity}] FORCE_RUN: message_id تو Gist ذخیره نشد")
-        return
-
-    if not gist_store.is_configured():
-        logger.warning(f"⚠️ [{commodity}] GIST_ID یا GIST_TOKEN تنظیم نشده — ذخیره گیست انجام نشد")
+        # مثل alerts.save_alert_status: اجرای دستی/تست چیزی ذخیره نمی‌کنه
+        logger.warning(f"🧪 [{commodity}] FORCE_RUN: message_id ذخیره نشد")
         return
 
     try:
-        # اول کل store رو می‌خونیم تا کالای دیگه رو overwrite نکنیم.
-        # اگه این GET (بعد از retry) بازم fail بشه، ادامه نمی‌دیم — وگرنه PATCH با یک
-        # store خالی message_id کالای دیگه رو null می‌کنه (باگ واقعی که قبلاً پیدا شد).
-        files, get_status = gist_store.read_files(f"[{commodity}] GET گیست (قبل از ذخیره)")
-
-        if get_status == "ok":
+        # اول کل store رو می‌خونیم تا کالای دیگه رو overwrite نکنیم. اگه خوندن شکست بخوره ادامه نمی‌دیم — وگرنه یک
+        # store خالی message_id کالای دیگه رو null می‌کرد (باگ واقعی که قبلاً پیدا شد).
+        existing, state, _ = state_store.read("message_id", f"[{commodity}] message_id (قبل از ذخیره)")
+        if state == "ok" and isinstance(existing, dict):
             store = _empty_message_store()
-            if MESSAGE_ID_FILE in files:
-                try:
-                    store.update(json.loads(files[MESSAGE_ID_FILE]["content"]))
-                except (KeyError, ValueError, TypeError) as e:
-                    logger.error(
-                        f"❌ [{commodity}] GET گیست (قبل از ذخیره) پارس محتوا شکست خورد — "
-                        f"ذخیره لغو شد: {type(e).__name__}: {e}"
-                    )
-                    return
-            # فایل هنوز ساخته نشده (اولین استفاده) → store خالی امنه
-        elif get_status == "http_error:404":
-            # گیست/فایل هنوز هیچ داده‌ای نداره — store خالی امنه
-            store = _empty_message_store()
+            store.update(existing)
+        elif state == "missing":
+            store = _empty_message_store()   # اولین استفاده — store خالی امنه
         else:
-            logger.error(
-                f"❌ [{commodity}] GET گیست (قبل از ذخیره) نهایتاً ناموفق ماند (status={get_status}) "
-                f"— ذخیره لغو شد تا کالای دیگه overwrite نشه"
-            )
+            logger.error(f"❌ [{commodity}] خواندن message_id (قبل از ذخیره) ناموفق بود — ذخیره لغو شد تا کالای دیگه overwrite نشه")
             return
 
         store[commodity] = {"message_id": message_id, "message_id2": message_id2, "date": date}
 
-        if gist_store.write_json(MESSAGE_ID_FILE, store, f"[{commodity}] PATCH گیست (ذخیره)"):
-            logger.info(f"✅ [{commodity}] گیست ذخیره شد — message_id={message_id}, {message_id2}")
+        if state_store.write("message_id", store, f"[{commodity}] message_id"):
+            logger.info(f"✅ [{commodity}] message_id ذخیره شد — {message_id}, {message_id2}")
         else:
-            logger.error(
-                f"❌ [{commodity}] ذخیره گیست نهایتاً ناموفق ماند — "
-                f"ران بعدی احتمالاً message_id قدیمی می‌خونه"
-            )
+            logger.error(f"❌ [{commodity}] ذخیره message_id ناموفق بود — ران بعدی احتمالاً message_id قدیمی می‌خونه")
     except Exception as e:
-        logger.error(f"[{commodity}] خطای غیرمنتظره در ذخیره Gist: {e}", exc_info=True)
+        logger.error(f"[{commodity}] خطای غیرمنتظره در ذخیره message_id: {e}", exc_info=True)
 
 
 def get_today_date():
@@ -468,9 +428,9 @@ def send_to_telegram(commodity, bot_token, chat_id, data, dollar_prices, global_
 def flush_rich_report(bot_token, chat_id):
     """همه‌ی بخش‌های stage‌شده رو به‌صورت «یک» پیام Rich می‌فرسته. True اگه ارسال/ویرایش شد.
 
-    - اجرای عادی: اولین اجرای هر روز پیام جدید می‌فرسته و message_id رو تو Gist نگه می‌داره؛ اجراهای بعدیِ همون روز
+    - اجرای عادی: اولین اجرای هر روز پیام جدید می‌فرسته و message_id رو تو ذخیره‌گاه وضعیت نگه می‌داره؛ اجراهای بعدیِ همون روز
       همون پیام رو ویرایش می‌کنن (کانال شلوغ نمی‌شه). اگه ویرایش نشد، پیام جدید می‌ره و قدیمی پاک می‌شه.
-    - FORCE_RUN (تست دستی): همیشه پیام جدید؛ هیچ‌چیز تو Gist نوشته نمی‌شه و پیام امروز دست نمی‌خوره.
+    - FORCE_RUN (تست دستی): همیشه پیام جدید؛ هیچ‌چیز تو ذخیره‌گاه وضعیت نوشته نمی‌شه و پیام امروز دست نمی‌خوره.
     """
     staged = take_staged()
     if staged is None:
