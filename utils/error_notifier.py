@@ -8,7 +8,7 @@
   ۳. اگه خطا برطرف بشه (اجرای بعدی اون خطا رو نداشته باشه؛ مثلاً اجرای سالم) شمارنده و «گزارش‌شده» اون خطا صفر
      می‌شه و اگه دوباره برگرده از نو شمرده می‌شه.
   ۴. خطای «متفاوت» همین روال رو جدا طی می‌کنه: بعد از ۲ اجرای پشت‌سرهم خودش پیام می‌ده (حتی وسط قطعیِ خطای دیگه).
-وضعیت تو فایل جدای error_notify_state.json تو Gist نگه‌داری می‌شه.
+وضعیت تو تب State (Google Sheets) نگه‌داری می‌شه.
 اجراهایی که فقط یک‌بار تو دوره می‌ان (گزارش هفتگی/ماهانه) و FORCE_RUN با min_consecutive=1 فوری می‌رن و وضعیتی ذخیره نمی‌کنن.
 
 نحوه‌ی کار:
@@ -31,12 +31,12 @@ from config import (
     TELEGRAM_BOT_TOKEN, TELEGRAM_ERROR_CHAT_ID, ERROR_NOTIFY_MIN_CONSECUTIVE,
     ERROR_PROJECT_LABEL, TIMEZONE, is_force_run,
 )
-from utils import gist_store
+from utils import state_store
 from utils.log_safety import redact
 
 logger = logging.getLogger(__name__)
 
-STATE_FILE = "error_notify_state.json"
+STATE_NAME = "error_notify_state"
 MAX_COLLECTED = 30          # حداکثر تعداد خطای نگه‌داشته‌شده در حافظه
 MAX_LINES_IN_MESSAGE = 5    # حداکثر خطای نمایش‌داده‌شده در پیام
 MAX_LINE_CHARS = 300
@@ -93,11 +93,11 @@ def _problems(run_name, lines, failed, fatal):
 
 
 def _load_state():
-    """وضعیت ذخیره‌شده تو Gist: {"streak": {کلید خطا: تعداد اجرای پشت‌سرهم}, "notified": {کلید خطا: زمان ارسال پیام}}.
+    """وضعیت ذخیره‌شده (تب State): {"streak": {کلید خطا: تعداد اجرای پشت‌سرهم}, "notified": {کلید خطا: زمان ارسال پیام}}.
     notified یعنی برای این خطا پیام رفته و تا رفع شدنش تکرار نمی‌شه.
-    Returns: (state, ok). ok=False یعنی Gist خونده نشد (caller باید fail-open عمل کنه: خطا رو پنهان نکنه).
+    Returns: (state, ok). ok=False یعنی وضعیت خونده نشد (caller باید fail-open عمل کنه: خطا رو پنهان نکنه).
     کلیدهای فرمت‌های قدیمی (sent و ...) نادیده گرفته می‌شن."""
-    raw, status = gist_store.read_json(STATE_FILE, "خواندن error_notify_state")
+    raw, status, _ = state_store.read(STATE_NAME, "error_notify_state")
     if status not in ("ok", "missing") or (raw is not None and not isinstance(raw, dict)):
         return {"streak": {}, "notified": {}}, False
     raw = raw or {}
@@ -108,8 +108,7 @@ def _load_state():
 
 def _save_state(state):
     state["streak"] = {k: v for k, v in state["streak"].items() if v}
-    gist_store.write_json(STATE_FILE, {"streak": state["streak"], "notified": state["notified"]},
-                          "ذخیره error_notify_state")
+    state_store.write(STATE_NAME, {"streak": state["streak"], "notified": state["notified"]}, "error_notify_state")
 
 
 def _run_url():
@@ -173,7 +172,7 @@ def notify_run_problems(run_name, failed=False, fatal=None, min_consecutive=None
             return False
 
         if one_shot or not ok:
-            # فوری، یا Gist خونده نشد (نمی‌تونیم بشماریم؛ خطا رو پنهان نمی‌کنیم)
+            # فوری، یا وضعیت خونده نشد (نمی‌تونیم بشماریم؛ خطا رو پنهان نمی‌کنیم)
             report, streak = dict(current), (1 if one_shot else min_consecutive)
         else:
             report, streak = {}, 1
