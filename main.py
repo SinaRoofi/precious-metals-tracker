@@ -25,7 +25,7 @@ from utils.data_processor import process_market_data, weighted_mean
 from utils.telegram_sender import send_to_telegram, flush_rich_report
 from utils.holidays import is_iranian_holiday, is_funds_trading_day
 from utils.sheets_storage import save_to_sheets, read_from_sheets, clear_old_data, summarize_days, SheetsReadError
-from utils import gist_store
+from utils import state_store
 from utils.log_safety import redact
 from utils.alerts import check_and_send_alerts
 from utils import error_notifier
@@ -126,20 +126,17 @@ def get_dollar_yesterday_from_sheet(commodity, today_date, rows=None):
         return None, None, False
 
 
-DAILY_MAINTENANCE_FILE = "daily_maintenance.json"  # فایل Gist: {"gold": "تاریخ آخرین نگهداری موفق", "silver": ...}
+DAILY_MAINTENANCE_KEY = "daily_maintenance"  # تب State: {"gold": "تاریخ آخرین نگهداری موفق", "silver": ...}
 
 
 def run_daily_maintenance(commodities, today_str):
-    """نگهداری روزانه‌ی شیت، «یک‌بار در روز» برای هر کالا، اولین رانی که علامت امروز رو تو Gist نبینه (پس اگه کد وسط
+    """نگهداری روزانه‌ی شیت، «یک‌بار در روز» برای هر کالا، اولین رانی که علامت امروز رو تو تب State نبینه (پس اگه کد وسط
     روز هم جایگذاری بشه، همون ران بعدی انجامش می‌ده؛ نه فقط اول روز):
       ۱) خلاصه‌ی روزهای کامل‌شده → تب دائمی «<کالا>_Daily» (idempotent)
       ۲) فقط اگه خلاصه‌سازی موفق بود: پاک‌سازی ردیف‌های قدیمی‌تر از KEEP_DAYS (وگرنه داده‌ی اون روزها گم می‌شد)
-      ۳) علامت امروز تو Gist ثبت می‌شه تا بقیه‌ی ران‌های امروز دوباره انجامش ندن.
+      ۳) علامت امروز تو تب State ثبت می‌شه تا بقیه‌ی ران‌های امروز دوباره انجامش ندن.
     شکست = علامت ثبت نمی‌شه و ران بعدی دوباره تلاش می‌کنه (ERROR لاگ می‌شه). تو FORCE_RUN صدا زده نمی‌شه."""
-    if not gist_store.is_configured():
-        logger.warning("⚠️ GIST تنظیم نشده — نگهداری روزانه‌ی شیت انجام نشد")
-        return
-    marker, state = gist_store.read_json(DAILY_MAINTENANCE_FILE, "خواندن daily_maintenance")
+    marker, state, _ = state_store.read(DAILY_MAINTENANCE_KEY, "daily_maintenance")
     if state not in ("ok", "missing"):
         logger.warning(f"⚠️ علامت نگهداری روزانه خونده نشد ({state}) — ران بعدی دوباره تلاش می‌کنه")
         return
@@ -158,7 +155,7 @@ def run_daily_maintenance(commodities, today_str):
         marker[commodity] = today_str
         changed = True
     if changed:
-        gist_store.write_json(DAILY_MAINTENANCE_FILE, marker, "ذخیره daily_maintenance")
+        state_store.write(DAILY_MAINTENANCE_KEY, marker, "daily_maintenance")
 
 
 # ════════════════════════════════════════════════════════════════
@@ -175,7 +172,7 @@ async def fetch_commodity_inputs(commodity):
 
 
 # ════════════════════════════════════════════════════════════════
-# مرحله‌ی process→save→send→alert — عمداً sequential (Gist مشترک)
+# مرحله‌ی process→save→send→alert — عمداً sequential (وضعیت مشترک)
 # ════════════════════════════════════════════════════════════════
 
 def _log_t(commodity, label, t0):
@@ -478,7 +475,7 @@ async def main():
                 if not ok:
                     failed.append(commodity)
 
-        # نگهداری روزانه‌ی شیت (خلاصه‌ی روزانه + پاک‌سازی): یک‌بار در روز برای هر کالا، با علامت تو Gist
+        # نگهداری روزانه‌ی شیت (خلاصه‌ی روزانه + پاک‌سازی): یک‌بار در روز برای هر کالا، با علامت تو تب State
         if not force_run:
             await asyncio.to_thread(run_daily_maintenance, list(yesterday_rows.keys()), today_str)
 
