@@ -13,14 +13,14 @@ def is_force_run():
 # تنظیمات پرکاربرد
 
 # ── 🚨 آستانه‌های هشدار قیمتی ──
-DOLLAR_HIGH = 290_000
-DOLLAR_LOW = 285_000
+DOLLAR_HIGH = 295_000
+DOLLAR_LOW = 290_000
 # --- طلا ---
-SHAMS_HIGH = 33_000_000
-SHAMS_LOW = 32_000_000
+SHAMS_HIGH = 34_000_000
+SHAMS_LOW = 33_000_000
 
-GOLD_HIGH = 3700
-GOLD_LOW = 3600
+GOLD_HIGH = 3650
+GOLD_LOW = 3550
 
 # --- نقره ---
 SILVER_SHAMS_HIGH = 500_000
@@ -32,7 +32,7 @@ SILVER_LOW = 40
 # --- هشدار قیمتی نمادهای صندوق 
 
 FUND_PRICE_ALERTS = {
-    "عیار": {"high": 670_000, "low": 650_000},
+    "عیار": {"high": 680_000, "low": 660_000},
 }
 
 # ── 📦 صندوقی که الان نگه‌داری می‌کنی ──
